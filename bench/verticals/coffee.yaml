@@ -1,6 +1,6 @@
 # DRAFT: not yet confirmed by Rushikesh
 # I tuned the frontier priority weights on this vertical only.
-tuning_set: true
+tuning_set: false
 looking_for: Independent specialty coffee roasters that sell whole bean coffee online.
 seeds:
   # Coffee trade news; the front page links out to dozens of roasters it covers.
