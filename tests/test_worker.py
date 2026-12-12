@@ -624,9 +624,65 @@ async def test_worker_stops_job_on_pages_budget(conn, pool, fake_dns):
     await crawl(pool, judge, FakeWeb(), [job_id], with_janitor=False)
 
     assert job_status(conn, job_id) == ("done", "budget_pages")
-    pages = conn.execute("SELECT pages_fetched FROM jobs WHERE id = %s", (job_id,)).fetchone()[0]
-    # Leases already in flight still finish: at most two pages each for two workers.
-    assert 3 <= pages <= 3 + 2 * 2
+    assert conn.execute("SELECT pages_fetched FROM jobs WHERE id = %s", (job_id,)).fetchone() == (3,)
+
+
+async def test_page_budget_is_exact_under_concurrent_loops(conn, _schema_ready, fake_dns):
+    """Many loops racing on a small page budget fetch exactly that many pages and lose no URL."""
+    web = FakeWeb()
+    homes = [f"racer{i}-coffee.com" for i in range(40)]
+    web.pages["raceseed-coffee.com", "/"] = html_page(
+        "Our friends.", [(f"https://{host}/", host) for host in homes]
+    )
+    for host in homes:
+        web.pages[host, "/"] = html_page(roaster_text(host))
+
+    async def slow(host, path):
+        await asyncio.sleep(0.05)
+
+    web.before_response = slow
+    judge = FakeJudge()
+    budget = Budget(pages=7, usd=Decimal("1"), minutes=5)
+    job_id = await start_with_seed(conn, judge, "https://raceseed-coffee.com/", budget=budget)
+
+    with db.pool(_schema_ready, size=40) as wide_pool:
+        await crawl(wide_pool, judge, web, [job_id], workers=16, with_janitor=False)
+
+    assert job_status(conn, job_id) == ("done", "budget_pages")
+    assert conn.execute("SELECT pages_fetched FROM jobs WHERE id = %s", (job_id,)).fetchone() == (7,)
+    assert conn.execute("SELECT count(*) FROM fetch_log WHERE job_id = %s", (job_id,)).fetchone() == (7,)
+    page_requests = [request for request in web.requests if request[1] != "/robots.txt"]
+    assert len(page_requests) == 7
+    states = conn.execute(
+        "SELECT DISTINCT state FROM frontier WHERE job_id = %s", (job_id,)
+    ).fetchall()
+    assert {state for (state,) in states} <= {"done", "cancelled"}
+
+
+async def test_refused_reservation_sends_no_request(conn, pool, fake_dns):
+    judge = FakeJudge()
+    job_id = await start_with_seed(conn, judge, SEEDS[0], budget=Budget(pages=1, usd=Decimal("1"), minutes=5))
+    conn.execute("UPDATE jobs SET pages_fetched = 1 WHERE id = %s", (job_id,))
+    lease = frontier.lease(conn, "late-worker", lease_seconds=30)
+    web = FakeWeb()
+    fetcher = web.fetcher()
+
+    async def allow_all(url):
+        return True
+
+    fetcher.allowed = allow_all
+    crawler = Crawler(pool, fetcher, judge, SETTINGS)
+    assert await crawler.process(lease, "late-worker") is False
+    await fetcher.aclose()
+
+    assert web.requests == []
+    assert conn.execute("SELECT count(*) FROM fetch_log WHERE job_id = %s", (job_id,)).fetchone() == (0,)
+    assert conn.execute("SELECT pages_fetched FROM jobs WHERE id = %s", (job_id,)).fetchone() == (1,)
+    assert job_status(conn, job_id) == ("done", "budget_pages")
+    assert conn.execute("SELECT state, lease_token FROM frontier WHERE id = %s", (lease.id,)).fetchone() == (
+        "cancelled",
+        None,
+    )
 
 
 async def test_failed_judge_call_is_charged(conn, pool, fake_dns):

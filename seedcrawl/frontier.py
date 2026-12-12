@@ -238,6 +238,29 @@ def fail(
         _release_host(conn, lease, host_delay)
 
 
+def cancel_unfetched(
+    conn: psycopg.Connection, lease: Lease, host_delay: float = HOST_DELAY_SECONDS
+) -> None:
+    """Give back a leased URL that was never fetched because its job ran out of pages.
+
+    The row is cancelled like the job's queued rows once the job has stopped
+    (or requeued if the job still runs). It is neither done nor failed. A
+    stale token changes nothing.
+    """
+    cur = conn.execute(
+        """
+        UPDATE frontier f
+        SET state = CASE WHEN j.status <> 'running' THEN 'cancelled' ELSE 'queued' END,
+            lease_token = NULL, lease_expires_at = NULL, worker_id = NULL
+        FROM jobs j
+        WHERE j.id = f.job_id AND f.id = %s AND f.lease_token = %s AND f.state = 'leased'
+        """,
+        (lease.id, lease.token),
+    )
+    if cur.rowcount == 1:
+        _release_host(conn, lease, host_delay)
+
+
 def renew(conn: psycopg.Connection, lease: Lease, lease_seconds: float) -> bool:
     """Push the lease's expiry, and its hold on the host, lease_seconds from now.
 

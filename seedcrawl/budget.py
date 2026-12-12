@@ -9,6 +9,9 @@ Stopping is cooperative. `stop_job` takes a job out of `running`, so
 still finish and be charged, so a job can overshoot its usd budget by at most
 the calls in flight (workers x one judge call), and `usd_spent` is the actual
 spend.
+
+The page budget is an exact cap: every page is reserved with `reserve_page`
+before its request goes out, and a reservation past the cap is refused.
 """
 
 from decimal import Decimal
@@ -47,6 +50,24 @@ def charge(
         """,
         (usd,),
     )
+
+
+def reserve_page(conn: psycopg.Connection, job_id: str) -> tuple[int, int] | None:
+    """Count one page against a running job's page budget, if it has one left.
+
+    Returns (pages_fetched, budget_pages) after the reservation, or None when
+    the job is not running or has no page left; then no request may be sent.
+    The test and the increment are one statement, so concurrent workers can
+    never take the job past its budget. Like `charge`, this does not commit.
+    """
+    return conn.execute(
+        """
+        UPDATE jobs SET pages_fetched = COALESCE(pages_fetched, 0) + 1
+        WHERE id = %s AND status = 'running' AND COALESCE(pages_fetched, 0) < budget_pages
+        RETURNING pages_fetched, budget_pages
+        """,
+        (job_id,),
+    ).fetchone()
 
 
 def check(
