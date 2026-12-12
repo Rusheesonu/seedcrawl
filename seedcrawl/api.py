@@ -42,6 +42,7 @@ from seedcrawl.config import (
 )
 from seedcrawl.db import pool as open_pool
 from seedcrawl.jobs import Budget, JobRejected, TooManyJobs, create_job
+from seedcrawl.pages import AppFiles
 from seedcrawl.urls import canonical_url
 
 POLL_SECONDS = 0.5
@@ -257,6 +258,8 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
             background=BackgroundTask(release),
         )
 
+    # Last, so every API route above wins over a file of the same name.
+    app.mount("/", AppFiles(), name="app")
     return app
 
 
