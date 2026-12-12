@@ -4,7 +4,7 @@ import pytest
 from seedcrawl.config import Settings
 from seedcrawl.db import apply_schema, connect
 
-TABLES = "api_keys, jobs, domains, frontier, host_clock, fetch_log, events, spend_daily"
+TABLES = "api_keys, jobs, domains, frontier, host_clock, fetch_log, events, spend_daily, links"
 
 
 @pytest.fixture(scope="session")

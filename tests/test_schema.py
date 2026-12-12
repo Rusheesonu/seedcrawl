@@ -12,6 +12,7 @@ EXPECTED_TABLES = {
     "fetch_log",
     "events",
     "spend_daily",
+    "links",
 }
 
 

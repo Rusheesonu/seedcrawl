@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS domains (
     confidence         float,
     is_list            bool DEFAULT false,
     reason             text,
+    simhash            bigint,
     first_seen         timestamptz DEFAULT now(),
     judged_at          timestamptz,
     PRIMARY KEY (job_id, domain)
@@ -65,6 +66,9 @@ CREATE TABLE IF NOT EXISTS frontier (
 CREATE INDEX IF NOT EXISTS frontier_dequeue_idx
     ON frontier (state, priority DESC, seq);
 
+CREATE INDEX IF NOT EXISTS frontier_job_domain_idx
+    ON frontier (job_id, domain);
+
 CREATE TABLE IF NOT EXISTS host_clock (
     host              text PRIMARY KEY,
     next_allowed_at   timestamptz,
@@ -80,6 +84,18 @@ CREATE TABLE IF NOT EXISTS fetch_log (
     started_at    timestamptz,
     status_code   int,
     committed     bool DEFAULT false
+);
+
+CREATE INDEX IF NOT EXISTS fetch_log_lease_idx
+    ON fetch_log (lease_token);
+
+-- Distinct domain-to-domain links seen from relevant source domains, so a
+-- target's relevant inlink count counts each linking domain once.
+CREATE TABLE IF NOT EXISTS links (
+    job_id      text NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    src_domain  text NOT NULL,
+    dst_domain  text NOT NULL,
+    PRIMARY KEY (job_id, src_domain, dst_domain)
 );
 
 CREATE TABLE IF NOT EXISTS events (
