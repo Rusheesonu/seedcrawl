@@ -1,0 +1,25 @@
+import psycopg
+import pytest
+
+from seedcrawl.config import Settings
+from seedcrawl.db import apply_schema, connect
+
+TABLES = "api_keys, jobs, domains, frontier, host_clock, fetch_log, events, spend_daily"
+
+
+@pytest.fixture(scope="session")
+def _schema_ready():
+    url = Settings().test_database_url
+    try:
+        with connect(url) as setup_conn:
+            apply_schema(setup_conn)
+    except psycopg.OperationalError as exc:
+        pytest.skip(f"TEST_DATABASE_URL is unreachable ({url}): {exc}")
+    return url
+
+
+@pytest.fixture
+def conn(_schema_ready):
+    with connect(_schema_ready) as connection:
+        connection.execute(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE")
+        yield connection

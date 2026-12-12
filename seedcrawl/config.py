@@ -1,0 +1,39 @@
+from urllib.parse import urlparse
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+JUDGE_MODEL = "claude-haiku-5-5"
+
+# Haiku 5.5 prices in USD per million tokens, prompts up to 100k tokens.
+# Source: official Anthropic pricing docs, read 2026-12-13.
+HAIKU_INPUT_USD_PER_MTOK = 0.10
+HAIKU_OUTPUT_USD_PER_MTOK = 0.50
+HAIKU_CACHE_WRITE_5M_USD_PER_MTOK = 0.125
+HAIKU_CACHE_WRITE_1H_USD_PER_MTOK = 0.20
+HAIKU_CACHE_READ_USD_PER_MTOK = 0.01
+
+HOST_DELAY_SECONDS = 2.0
+MAX_PAGES_PER_DOMAIN = 25
+
+MAX_SEEDS_PER_JOB = 20
+MAX_PAGES_PER_JOB = 5000
+MAX_USD_PER_JOB = 3.00
+MAX_MINUTES_PER_JOB = 30
+MAX_RUNNING_JOBS_PER_KEY = 2
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: str = "postgresql:///seedcrawl"
+    test_database_url: str = "postgresql:///seedcrawl_test"
+    anthropic_api_key: SecretStr | None = None
+    brave_api_key: SecretStr | None = None
+    daily_usd_cap: float = 10.00
+    public_base_url: str = "http://localhost:8000"
+
+    @property
+    def user_agent(self) -> str:
+        host = urlparse(self.public_base_url).hostname
+        return f"seedcrawl/0.1 (+https://{host}/about)"
