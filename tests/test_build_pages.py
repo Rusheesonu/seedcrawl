@@ -51,7 +51,7 @@ def test_build_writes_open_access_and_example_job(tmp_path):
                       "--example-job", "QiW2eO25mbOS2F9RWzeIVw", "--out", str(out)])
     lines = (out / "config.js").read_text().splitlines()
     assert "window.SEEDCRAWL_OPEN = true;" in lines
-    assert 'window.SEEDCRAWL_OPEN_LIMITS = {"pages": 300, "usd": "0.25", "minutes": 10};' in lines
+    assert 'window.SEEDCRAWL_OPEN_LIMITS = {"pages": 300, "usd": "0.25", "minutes": 10, "running": 2, "per_address": 1, "daily_usd": "2.00"};' in lines
     assert 'window.SEEDCRAWL_EXAMPLE_JOB = "QiW2eO25mbOS2F9RWzeIVw";' in lines
 
 
@@ -135,15 +135,12 @@ def test_build_copies_benchmark_results_when_present(tmp_path):
     bench = tmp_path / "bench"
     bench.mkdir()
     (bench / "results.json").write_text('{"runs": []}\n')
-    (bench / "curves.png").write_bytes(b"\x89PNG\r\n\x1a\n")
     out = tmp_path / "site"
     build_pages.build(ClientConfig(api="https://api.example.org", mode="pages"), out, bench_dir=bench)
     assert (out / "results.json").read_text() == '{"runs": []}\n'
-    assert (out / "curves.png").read_bytes() == b"\x89PNG\r\n\x1a\n"
 
 
 def test_build_leaves_benchmark_results_out_when_absent(tmp_path):
     out = tmp_path / "site"
     build_pages.build(ClientConfig(api="https://api.example.org", mode="pages"), out, bench_dir=tmp_path / "none")
     assert not (out / "results.json").exists()
-    assert not (out / "curves.png").exists()

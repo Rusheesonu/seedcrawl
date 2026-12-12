@@ -43,7 +43,7 @@ from seedcrawl.config import (
 )
 from seedcrawl.db import pool as open_pool
 from seedcrawl.jobs import Budget, JobRejected, OpenLimits, OpenSpendReached, TooManyJobs, create_job
-from seedcrawl.pages import AppFiles, ClientConfig, bench_file, config_response
+from seedcrawl.pages import AppFiles, ClientConfig, config_response, results_response
 from seedcrawl.urls import canonical_url
 
 POLL_SECONDS = 0.5
@@ -326,14 +326,10 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
     def config_js():
         return config_response(client_config)
 
-    # Benchmark outputs for the explainer page; 404 until a run is committed.
+    # Benchmark results for the explainer page; 404 until a run is committed.
     @app.get("/results.json", include_in_schema=False)
     def results_json():
-        return bench_file("results.json")
-
-    @app.get("/curves.png", include_in_schema=False)
-    def curves_png():
-        return bench_file("curves.png")
+        return results_response()
 
     # Last, so every API route above wins over a file of the same name.
     app.mount("/", AppFiles(), name="app")

@@ -92,7 +92,7 @@ async def test_config_carries_optional_settings_as_json_strings():
                                  readme_url=readme) as http:
         lines = (await http.get("/config.js")).text.splitlines()
     assert "window.SEEDCRAWL_OPEN = true;" in lines
-    assert 'window.SEEDCRAWL_OPEN_LIMITS = {"pages": 300, "usd": "0.25", "minutes": 10};' in lines
+    assert 'window.SEEDCRAWL_OPEN_LIMITS = {"pages": 300, "usd": "0.25", "minutes": 10, "running": 2, "per_address": 1, "daily_usd": "2.00"};' in lines
     assert 'window.SEEDCRAWL_README = "https://example.org/README.md\\"</script>";' in lines
     assert 'window.SEEDCRAWL_EXAMPLE_JOB = "QiW2eO25mbOS2F9RWzeIVw";' in lines
 

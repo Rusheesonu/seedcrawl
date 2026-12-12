@@ -122,15 +122,18 @@
 
   function showOpenLimits() {
     const item = $("open-limit-item");
-    if (OPEN_LIMITS) {
-      const text = fmt(OPEN_LIMITS.pages) + " pages, $" + OPEN_LIMITS.usd + " and " + plural(OPEN_LIMITS.minutes, "minute");
-      $("open-limits").textContent = " Crawls started without a key get at most " + text + ".";
-      item.textContent = "This is an open demo: anyone can start a crawl without a key, so those crawls are small ("
-        + text + ") and share a daily spend cap.";
-    } else {
+    const o = OPEN_LIMITS;
+    if (o) {
+      const budget = fmt(o.pages) + " pages, $" + o.usd + " and " + plural(o.minutes, "minute");
+      $("open-limits").textContent = " Crawls started without a key get at most " + budget + ".";
+      item.textContent = "This is an open demo: anyone can start a crawl without a key. Those crawls get at most "
+        + budget + " each; " + fmt(o.running) + " run at once in all and " + fmt(o.per_address)
+        + " per address, and together they spend at most $" + o.daily_usd + " a day.";
+      item.hidden = false;
+    } else if (window.SEEDCRAWL_OPEN === false) {
       item.textContent = "Starting a crawl on this server takes an API key.";
+      item.hidden = false;
     }
-    item.hidden = false;
   }
 
   // Drawing helpers
@@ -226,10 +229,10 @@
     { name: "Seeds", sub: "Up to " + formatFact("limits.seeds") + " start URLs and one sentence" },
     { name: "Frontier", sub: "Postgres table, highest priority first" },
     { name: "Workers", sub: "Stateless processes; each lease runs these steps" },
-    { name: "Verdicts", sub: "Relevant domains expand; the rest stop" },
+    { name: "Verdicts", sub: "Relevant and list domains expand; the rest stop" },
   ];
   const WORKER_STEPS = ["lease", "fetch", "extract", "judge"];
-  const LOOP_TEXT = "Links from relevant domains, scored, back into the frontier";
+  const LOOP_TEXT = "Links from relevant and list domains, scored, back into the frontier";
   const READ_SIDE = [
     { name: "Events table", sub: "a row per verdict" },
     { name: "API", sub: "JSON and server-sent events" },
@@ -598,8 +601,8 @@
     const cards = [];
     const yes = pick(relevant, true);
     const no = pick(irrelevant, false);
-    if (yes) cards.push(verdictCard(yes, "relevant"));
-    if (no) cards.push(verdictCard(no, "not relevant"));
+    if (yes) cards.push(verdictCard(yes, "A relevant domain"));
+    if (no) cards.push(verdictCard(no, "A domain judged not relevant"));
     if (!cards.length) {
       note.textContent = "The example crawl has no judged domains to show yet.";
       return;
@@ -609,7 +612,7 @@
     note.hidden = true;
   }
 
-  // Benchmark results
+  // Benchmark results, from results.json as bench/report.py writes it
 
   const MODES = [["priority", "Priority"], ["fifo", "First in, first out"]];
   const STOP_REASONS = {
@@ -629,6 +632,7 @@
   }
 
   const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+  const count = (v) => (isNum(v) ? fmt(v) : "n/a");
   const pct = (part, whole) => fmt(Math.round((100 * part) / whole)) + "%";
 
   function money(value, digits) {
@@ -638,16 +642,23 @@
 
   function precisionCell(run) {
     const p = run.precision;
-    if (p && isNum(p.correct) && isNum(p.checked) && p.checked > 0) {
+    if (run.precision_status === "checked" && p && isNum(p.correct) && isNum(p.checked) && p.checked > 0) {
       return pct(p.correct, p.checked) + " of " + fmt(p.checked) + " checked";
     }
-    return run.mode === "priority" ? "not checked yet" : "not sampled";
+    return typeof run.precision_status === "string" ? run.precision_status : "not checked yet";
   }
 
-  function recallCell(run) {
-    const r = run.recall;
-    if (!r || !isNum(r.known) || r.known === 0 || !isNum(r.found)) return "no known list";
-    return fmt(r.found) + " of " + fmt(r.known) + " (" + pct(r.found, r.known) + ")";
+  function recallCell(recall) {
+    if (recall === null) return "seed links not recorded";
+    if (!recall || !isNum(recall.known) || !isNum(recall.found)) return "n/a";
+    if (recall.known === 0) return "no known domains";
+    return fmt(recall.found) + " of " + fmt(recall.known) + " (" + pct(recall.found, recall.known) + ")";
+  }
+
+  function wallTime(seconds) {
+    if (!isNum(seconds)) return "n/a";
+    const total = Math.round(seconds);
+    return Math.floor(total / 60) + "m " + String(total % 60).padStart(2, "0") + "s";
   }
 
   function stopCell(run) {
@@ -656,20 +667,28 @@
   }
 
   const DISCOVERY_ROWS = [
-    ["Relevant domains per 1,000 pages", (r) => (isNum(r.relevant_per_1000_pages) ? r.relevant_per_1000_pages.toFixed(1) : "n/a")],
-    ["Relevant domains found", (r) => (isNum(r.relevant) ? fmt(r.relevant) : "n/a")],
-    ["Pages fetched", (r) => (isNum(r.pages) ? fmt(r.pages) : "n/a")],
+    ["Relevant domains per thousand pages", (r) => (isNum(r.relevant_per_1000_pages) ? r.relevant_per_1000_pages.toFixed(1) : "n/a")],
+    ["Relevant domains found", (r) => count(r.relevant)],
+    ["Found at the first hop", (r) => count(r.relevant_hop_1)],
+    ["Found further out", (r) => count(r.relevant_hop_2_plus)],
+    ["Pages fetched", (r) => count(r.pages)],
     ["Precision, checked by hand", precisionCell],
-    ["Recall against a known list", recallCell],
+    ["Recall, all known domains", (r) => recallCell(r.recall)],
+    ["Recall, known domains no seed page links to", (r) => recallCell(r.recall_beyond_seed_pages)],
     ["Cost per relevant domain", (r) => money(r.usd_per_relevant, 4)],
+    ["Pages per relevant domain", (r) => (isNum(r.pages_per_relevant) ? r.pages_per_relevant.toFixed(1) : "n/a")],
     ["Model spend", (r) => money(r.usd, 2)],
+    ["Repeat page requests", (r) => count(r.repeat_requests)],
+    ["Wall time", (r) => wallTime(r.wall_seconds)],
     ["Stopped by", stopCell],
   ];
 
   const CHAOS_ROWS = [
     ["Worker processes killed", "kills"],
     ["Lost URLs", "lost_urls"],
-    ["Leased, then cancelled by the stop", "cancelled_by_stop"],
+    ["Judged errors: a home page that kept failing", "judged_errors"],
+    ["Failed after repeated kills", "failed_after_repeated_kills"],
+    ["Cancelled after the stop", "cancelled_after_stop"],
     ["Duplicate committed fetches", "duplicate_committed_fetches"],
     ["Duplicate verdicts", "duplicate_verdicts"],
     ["Repeat page requests", "repeat_requests"],
@@ -699,33 +718,116 @@
     return scroll;
   }
 
-  function verticalBlock(vertical, runs) {
+  function verticalBlock(vertical, runs, data) {
     const modes = MODES.filter(([mode]) => runs[mode]);
+    const tuning = modes.some(([mode]) => runs[mode].tuning_set === true);
     const block = el("section", "bench-vertical");
-    block.append(el("h3", "", vertical));
+    block.append(el("h3", "", vertical + (tuning ? " (tuning set)" : "")));
     const dates = modes.map(([mode, name]) => name + " run " + (runs[mode].date || "undated")).join(", ");
     block.append(el("p", "bench-meta", dates));
     const rows = DISCOVERY_ROWS.map(([name, cell]) => [name, modes.map(([mode]) => String(cell(runs[mode])))]);
     block.append(table([""].concat(modes.map(([, name]) => name)), rows));
+    const target = data.targets && data.targets[vertical];
+    if (target && isNum(target.linked_from_seed_pages) && isNum(target.known)) {
+      block.append(el("p", "bench-note", fmt(target.linked_from_seed_pages) + " of " + fmt(target.known)
+        + " known domains are linked from a seed page."));
+    }
+    const differ = data.settings_differ && data.settings_differ[vertical];
+    if (Array.isArray(differ) && differ.length) {
+      block.append(el("p", "bench-warning", "These runs differ in " + differ.join(" and ")
+        + ", so they do not compare like for like."));
+    }
     return block;
   }
 
   function chaosBlock(chaos) {
-    const block = el("section", "bench-vertical");
-    block.append(el("h3", "", "Chaos: workers killed during a crawl"));
-    block.append(el("p", "bench-meta", "A priority crawl while the supervisor kills a random worker process on a timer. Repeat requests are counted, not assumed to be zero."));
-    const rows = CHAOS_ROWS.map(([name, key]) => [name, chaos.map((c) => (isNum(c[key]) ? fmt(c[key]) : "n/a"))]);
+    const block = el("section", "bench-vertical bench-chaos");
+    block.append(el("h3", "", "Chaos: worker processes killed during a crawl"));
+    block.append(el("p", "bench-meta", "A priority crawl while the supervisor kills a random worker process on a timer. "
+      + "Each frontier row that was leased and did not end done is counted in exactly one of the next four rows. "
+      + "Repeat requests are counted, not assumed to be zero."));
+    const rows = CHAOS_ROWS.map(([name, key]) => [name, chaos.map((c) => count(c[key]))]);
     block.append(table([""].concat(chaos.map((c) => String(c.vertical || "unnamed"))), rows));
+    chaos.forEach((c) => {
+      const states = c.lost_by_state && typeof c.lost_by_state === "object" ? Object.entries(c.lost_by_state) : [];
+      if (states.length) {
+        block.append(el("p", "bench-note", "Lost URLs in " + String(c.vertical || "unnamed") + ", by the state they ended in: "
+          + states.map(([state, n]) => state + " " + count(n)).join(", ") + "."));
+      }
+    });
     return block;
   }
 
-  function curvesFigure() {
+  // Discovery curves as small multiples: priority in solid ink, first in, first out dashed.
+
+  function wholeTicks(max) {
+    if (max <= 0) return [0, 1];
+    const rough = max / 4;
+    const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+    const step = Math.max(1, [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= rough));
+    const ticks = [];
+    for (let v = 0; v < max + step; v += step) ticks.push(v);
+    return ticks;
+  }
+
+  function validCurve(points) {
+    return Array.isArray(points) && points.filter((p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]));
+  }
+
+  function drawCurves(width, curves) {
+    const series = MODES.map(([mode, name]) => ({ mode, name, points: validCurve(curves[mode]) }))
+      .filter((s) => s.points && s.points.length);
+    const height = 240;
+    const m = { top: 24, right: 104, bottom: 40, left: 44 };
+    const plotW = Math.max(40, width - m.left - m.right);
+    const plotH = height - m.top - m.bottom;
+    const xs = wholeTicks(Math.max(...series.flatMap((s) => s.points.map((p) => p[0]))));
+    const ys = wholeTicks(Math.max(...series.flatMap((s) => s.points.map((p) => p[1]))));
+    const sx = (v) => m.left + (plotW * v) / xs[xs.length - 1];
+    const sy = (v) => m.top + plotH - (plotH * v) / ys[ys.length - 1];
+    const svg = newSvg(width, height);
+    ys.forEach((v) => {
+      svg.append(svgNode("line", { class: v ? "d-grid" : "d-axis", x1: m.left, x2: m.left + plotW, y1: sy(v), y2: sy(v) }));
+      svg.append(svgNode("text", { class: "d-small", x: m.left - 8, y: sy(v), "text-anchor": "end", "dominant-baseline": "central" }, fmt(v)));
+    });
+    xs.forEach((v) => {
+      svg.append(svgNode("text", { class: "d-small", x: sx(v), y: m.top + plotH + 18, "text-anchor": "middle" }, fmt(v)));
+    });
+    svg.append(svgNode("text", { class: "d-small", x: m.left + plotW, y: height - 4, "text-anchor": "end" }, "Pages fetched"));
+    svg.append(svgNode("text", { class: "d-small", x: m.left - 8, y: 12 }, "Relevant domains"));
+    const ends = [];
+    series.forEach((s) => {
+      const d = s.points.map((p, i) => (i ? "L" : "M") + sx(p[0]).toFixed(1) + " " + sy(p[1]).toFixed(1)).join(" ");
+      svg.append(svgNode("path", { class: s.mode === "priority" ? "d-curve" : "d-curve-fifo", d: d }));
+      const last = s.points[s.points.length - 1];
+      ends.push({ x: sx(last[0]), y: sy(last[1]), text: (s.mode === "priority" ? "priority " : "FIFO ") + fmt(last[1]) });
+    });
+    ends.sort((a, b) => a.y - b.y);
+    ends.forEach((e, i) => {
+      const y = i && e.y - ends[i - 1].labelY < 16 ? ends[i - 1].labelY + 16 : e.y;
+      e.labelY = y;
+      svg.append(svgNode("text", { class: "d-text", x: e.x + 8, y: y, "dominant-baseline": "central" }, e.text));
+    });
+    return svg;
+  }
+
+  function curvesBlock(data) {
+    const curves = data.curves && typeof data.curves === "object" ? data.curves : {};
+    const verticals = Object.keys(curves).filter((v) => MODES.some(([mode]) => validCurve(curves[v][mode])));
+    if (!verticals.length) return null;
     const figure = el("figure", "bench-curves");
-    const img = el("img");
-    img.alt = "Relevant domains found against pages fetched, priority and first in, first out, for each vertical";
-    img.addEventListener("error", () => figure.remove());
-    img.src = "curves.png";
-    figure.append(img, el("figcaption", "", "Relevant domains found as pages are fetched, both orders, from the same runs."));
+    const grid = el("div", "bench-curve-grid");
+    verticals.sort().forEach((vertical) => {
+      const cell = el("div", "bench-curve");
+      cell.append(el("h4", "", vertical));
+      const wrapEl = el("div", "drawing-wrap");
+      wrapEl.setAttribute("role", "img");
+      wrapEl.setAttribute("aria-label", "Relevant domains found against pages fetched in " + vertical);
+      cell.append(wrapEl);
+      grid.append(cell);
+      requestAnimationFrame(() => drawOnResize(wrapEl, (w) => drawCurves(w, curves[vertical])));
+    });
+    figure.append(grid, el("figcaption", "", "Relevant domains found as pages are fetched. Solid: priority. Dashed: first in, first out."));
     return figure;
   }
 
@@ -772,11 +874,16 @@
       return;
     }
     const bench = el("div", "bench");
-    if (typeof data.tuned_on === "string" && data.tuned_on) {
-      bench.append(el("p", "bench-note", "Priority weights were tuned on " + data.tuned_on + " only. The other verticals did not influence them."));
+    const tuned = [...new Set(runs.filter((r) => r && r.tuning_set === true).map((r) => String(r.vertical)))];
+    if (tuned.length) {
+      bench.append(el("p", "bench-lead", "I tuned the priority weights on " + tuned.join(", ")
+        + " only; the other verticals played no part in choosing them."));
     }
-    byVertical.forEach((modes, vertical) => bench.append(verticalBlock(vertical, modes)));
-    bench.append(curvesFigure());
+    const grid = el("div", "bench-verticals");
+    byVertical.forEach((modes, vertical) => grid.append(verticalBlock(vertical, modes, data)));
+    bench.append(grid);
+    const curves = curvesBlock(data);
+    if (curves) bench.append(curves);
     const chaos = (Array.isArray(data.chaos) ? data.chaos : []).filter((c) => c && typeof c === "object");
     if (chaos.length) bench.append(chaosBlock(chaos));
     const links = repoLinks();

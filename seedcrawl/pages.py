@@ -21,9 +21,9 @@ from seedcrawl.jobs import OpenLimits
 from seedcrawl.netguard import ALLOWED_PORTS
 
 STATIC_DIR = Path(__file__).with_name("static")
-# Written by bench/report.py. The explainer shows them when they exist.
+# bench/report.py writes results.json here. The explainer shows it when it exists.
 BENCH_DIR = Path(__file__).parents[1] / "bench"
-BENCH_FILES = ("results.json", "curves.png")
+RESULTS_FILE = "results.json"
 JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # Small files that change with every deploy: always revalidate them.
 REVALIDATED = {"index.html", "app.js", "app.css", "how.html", "how.js", "how.css", "config.js"}
@@ -110,6 +110,7 @@ class ClientConfig:
             "SEEDCRAWL_OPEN": limits is not None,
             "SEEDCRAWL_OPEN_LIMITS": limits and {
                 "pages": limits.pages, "usd": f"{limits.usd:.2f}", "minutes": limits.minutes,
+                "running": limits.total, "per_address": limits.per_client, "daily_usd": f"{limits.daily_usd:.2f}",
             },
             "SEEDCRAWL_EXAMPLE_JOB": self.example_job,
             "SEEDCRAWL_README": self.readme,
@@ -128,10 +129,10 @@ def config_response(config: ClientConfig) -> Response:
     return Response(config.script(), media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
 
-def bench_file(name: str) -> FileResponse:
-    """A benchmark output from BENCH_DIR, or 404 while there is none."""
-    path = BENCH_DIR / name
-    if name not in BENCH_FILES or not path.is_file():
+def results_response() -> FileResponse:
+    """The benchmark results from BENCH_DIR, or 404 while there are none."""
+    path = BENCH_DIR / RESULTS_FILE
+    if not path.is_file():
         raise HTTPException(404, "no benchmark results yet")
     return FileResponse(path, headers={"Cache-Control": "no-cache"})
 

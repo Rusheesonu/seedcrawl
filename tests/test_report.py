@@ -257,3 +257,11 @@ def test_unclear_precision_value_is_an_error(tmp_path):
 
     with pytest.raises(ValueError, match="maybe"):
         precision(sample, "job-1")
+
+
+def test_results_json_carries_the_warnings_and_seed_page_overlap(bench):
+    data = json.loads((bench / "results.json").read_text())
+
+    assert data["settings_differ"] == {"coffee": ["git commit", "budget"]}
+    assert data["targets"]["coffee"] == {"known": 6, "linked_from_seed_pages": 2}
+    assert data["targets"]["devtools"] == {"known": 1, "linked_from_seed_pages": None}

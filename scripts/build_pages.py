@@ -6,8 +6,8 @@
 The hosted page calls the API cross-origin, so config.js gets the API's base
 URL, and the API's CORS_ORIGINS must list the Pages origin. On Pages the
 watch view is index.html?job=<id>; 404.html sends /jobs/<id> links there.
-The explainer is how.html; bench/results.json and bench/curves.png are
-copied next to it when they exist.
+The explainer is how.html; bench/results.json is copied next to it when it
+exists.
 """
 
 import argparse
@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 from seedcrawl.api import open_limits_from
 from seedcrawl.config import Settings
-from seedcrawl.pages import BENCH_DIR, BENCH_FILES, JOB_ID, STATIC_DIR, ClientConfig, page_csp
+from seedcrawl.pages import BENCH_DIR, JOB_ID, RESULTS_FILE, STATIC_DIR, ClientConfig, page_csp
 
 MARKER = ".nojekyll"
 API_BASE = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
@@ -95,9 +95,8 @@ def build(config: ClientConfig, out: Path, bench_dir: Path = BENCH_DIR) -> None:
     index.write_text(with_csp(index.read_text(), api_origin))
     # The explainer also reads results.json from this site.
     how.write_text(with_csp(how.read_text(), f"'self' {api_origin}"))
-    for name in BENCH_FILES:
-        if (bench_dir / name).is_file():
-            shutil.copyfile(bench_dir / name, out / name)
+    if (bench_dir / RESULTS_FILE).is_file():
+        shutil.copyfile(bench_dir / RESULTS_FILE, out / RESULTS_FILE)
     (out / "config.js").write_text(config.script())
     (out / "404.html").write_text(not_found_page())
     # Pages runs Jekyll otherwise, which skips some files. It also marks the

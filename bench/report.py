@@ -111,7 +111,14 @@ def write_report(
     out_dir.mkdir(parents=True, exist_ok=True)
     markdown = _markdown(runs, [cells for _, cells in discovery], chaos_rows, targets)
     (out_dir / "RESULTS.md").write_text(markdown)
-    data = {"runs": [data for data, _ in discovery], "chaos": chaos_rows, "curves": curves}
+    data = {
+        "runs": [data for data, _ in discovery],
+        "chaos": chaos_rows,
+        "curves": curves,
+        "settings_differ": settings_differences(runs),
+        "targets": {vertical: {"known": t.known, "linked_from_seed_pages": t.linked_from_seed_pages}
+                    for vertical, t in sorted(targets.items())},
+    }
     (out_dir / "results.json").write_text(json.dumps(data, indent=2, default=str) + "\n")
     plot_curves(curves, out_dir / "curves.png")
 
@@ -242,17 +249,25 @@ def _budget(meta: dict) -> str:
     return f"{budget['pages']:,} / ${budget['usd']} / {budget['minutes']}"
 
 
-def _settings_warnings(runs: list[Run]) -> str:
-    """One line per vertical whose runs differ in code or budget, so are not like for like."""
-    lines = []
+def settings_differences(runs: list[Run]) -> dict[str, list[str]]:
+    """What differs between the runs of each vertical, for verticals whose runs are not like for like."""
+    differences = {}
     for vertical in sorted({run.vertical for run in runs}):
         group = [run for run in runs if run.vertical == vertical]
         commits = {str(run.meta.get("git_commit", "unknown")) for run in group}
         budgets = {_budget(run.meta) for run in group}
         differ = [label for label, values in (("git commit", commits), ("budget", budgets)) if len(values) > 1]
         if differ:
-            lines.append(f"Warning: the {vertical} runs differ in {' and '.join(differ)}, so they do not compare like for like.\n")
-    return "\n".join(lines)
+            differences[vertical] = differ
+    return differences
+
+
+def _settings_warnings(runs: list[Run]) -> str:
+    """One line per vertical whose runs differ in code or budget, so are not like for like."""
+    return "\n".join(
+        f"Warning: the {vertical} runs differ in {' and '.join(differ)}, so they do not compare like for like.\n"
+        for vertical, differ in settings_differences(runs).items()
+    )
 
 
 def _seed_link_lines(targets: dict[str, KnownTargets]) -> str:

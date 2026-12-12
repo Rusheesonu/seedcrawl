@@ -57,9 +57,8 @@ async def test_how_assets_are_served_and_revalidated(client, path, content_type)
     assert response.headers["cache-control"] == "no-cache"
 
 
-@pytest.mark.parametrize("name", ["results.json", "curves.png"])
-async def test_bench_files_are_not_found_when_absent(client, bench_dir, name):
-    response = await client.get(f"/{name}")
+async def test_results_json_is_not_found_when_absent(client, bench_dir):
+    response = await client.get("/results.json")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
 
@@ -73,14 +72,9 @@ async def test_results_json_is_served_when_present(client, bench_dir):
     assert response.json() == {"runs": [], "chaos": [], "curves": {}}
 
 
-async def test_curves_png_is_served_when_present(client, bench_dir):
-    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
-    (bench_dir / "curves.png").write_bytes(png)
-    response = await client.get("/curves.png")
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "image/png"
-    assert response.headers["cache-control"] == "no-cache"
-    assert response.content == png
+async def test_the_curves_image_is_not_served(client, bench_dir):
+    (bench_dir / "curves.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    assert (await client.get("/curves.png")).status_code == 404
 
 
 async def test_config_carries_the_page_facts(client):
@@ -155,6 +149,22 @@ def test_how_page_types_no_numbers_of_its_own():
     text = " ".join(parser.text)
     # Digits inside a word (IPv6) are names, not figures.
     assert not re.search(r"(?<![A-Za-z])\d", text), re.findall(r".{0,30}(?<![A-Za-z])\d.{0,30}", text)
+
+
+def test_how_aria_labels_type_no_numbers():
+    labels = re.findall(r'aria-label="([^"]*)"', (STATIC / "how.html").read_text())
+    assert labels
+    for text in labels:
+        assert not re.search(r"(?<![A-Za-z])\d", text), text
+
+
+def test_how_script_labels_type_no_numbers():
+    """String literals that read as words carry no figures; those come from the data."""
+    source = (STATIC / "how.js").read_text()
+    prose = [lit for lit in re.findall(r'"([^"\n]*)"', source) if re.search(r"[A-Za-z]{2,} [A-Za-z]{2,}", lit)]
+    assert len(prose) > 20
+    for text in prose:
+        assert not re.search(r"(?<![A-Za-z])\d", text), text
 
 
 @pytest.mark.parametrize("name", ["how.js"])
