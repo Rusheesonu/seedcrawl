@@ -67,7 +67,8 @@ CREATE INDEX IF NOT EXISTS frontier_dequeue_idx
 
 CREATE TABLE IF NOT EXISTS host_clock (
     host              text PRIMARY KEY,
-    next_allowed_at   timestamptz
+    next_allowed_at   timestamptz,
+    holder            uuid
 );
 
 CREATE TABLE IF NOT EXISTS fetch_log (

@@ -1,4 +1,5 @@
 import threading
+import time
 import uuid
 
 from seedcrawl import frontier
@@ -189,6 +190,7 @@ def test_concurrent_lease_no_double(conn, _schema_ready):
     for i in range(total):
         frontier.enqueue(conn, "j1", f"https://h{i}.com/", f"h{i}.com", "seed", 0.5)
 
+    deadline = time.monotonic() + 30
     barrier = threading.Barrier(20)
     leased: list[list[int]] = [[] for _ in range(20)]
     errors: list[BaseException] = []
@@ -198,6 +200,7 @@ def test_concurrent_lease_no_double(conn, _schema_ready):
             with connect(_schema_ready) as c:
                 barrier.wait()
                 while True:
+                    assert time.monotonic() < deadline, "lease loop did not finish"
                     got = frontier.lease(c, f"w{n}")
                     if got:
                         leased[n].append(got.id)
@@ -229,13 +232,79 @@ def test_concurrent_lease_same_host_only_one_wins(conn, _schema_ready):
         frontier.enqueue(conn, "j1", f"https://a.com/{i}", "a.com", "expand", 0.5)
     barrier = threading.Barrier(10)
     got: list = []
+    errors: list[BaseException] = []
 
     def worker(n):
-        with connect(_schema_ready) as c:
-            barrier.wait()
-            got.append(frontier.lease(c, f"w{n}"))
+        try:
+            with connect(_schema_ready) as c:
+                barrier.wait()
+                got.append(frontier.lease(c, f"w{n}"))
+        except BaseException as exc:
+            errors.append(exc)
+            barrier.abort()
 
     threads = [threading.Thread(target=worker, args=(n,)) for n in range(10)]
     [t.start() for t in threads]
     [t.join() for t in threads]
+    assert not errors
     assert len([g for g in got if g]) == 1
+
+
+def test_late_commit_does_not_release_another_workers_host(conn):
+    make_job(conn)
+    for i in (1, 2, 3):
+        frontier.enqueue(conn, "j1", f"https://a.com/{i}", "a.com", "expand", 0.5)
+    a = frontier.lease(conn, "A")
+    expire(conn, a)
+    conn.execute("UPDATE host_clock SET next_allowed_at = now() - interval '1s'")
+    b = frontier.lease(conn, "B")
+    assert b.url == "https://a.com/2"
+    # A is not reaped yet, so its late commit is a valid result, but it must
+    # not touch the host that B now holds.
+    assert frontier.commit(conn, a, host_delay=0) is True
+    assert frontier.lease(conn, "C") is None
+    assert frontier.commit(conn, b, host_delay=0) is True
+    assert frontier.lease(conn, "C").url == "https://a.com/3"
+
+
+def test_hot_host_does_not_hide_other_hosts(conn, _schema_ready):
+    make_job(conn)
+    for i in range(20):
+        frontier.enqueue(conn, "j1", f"https://a.com/{i}", "a.com", "expand", 1.0)
+    frontier.enqueue(conn, "j1", "https://b.com/", "b.com", "expand", 0.1)
+    with connect(_schema_ready) as peer, peer.transaction():
+        # a peer is mid-lease on a.com: its advisory lock is held
+        peer.execute(
+            "SELECT pg_advisory_xact_lock(%s, hashtext('a.com'))",
+            (frontier.HOST_LOCK_NAMESPACE,),
+        )
+        assert frontier.lease(conn, "w").url == "https://b.com/"
+
+
+def test_concurrent_reap_vs_commit_exactly_one_wins(conn, _schema_ready):
+    make_job(conn)
+    frontier.enqueue(conn, "j1", "https://a.com/", "a.com", "seed", 1.0)
+    lease = frontier.lease(conn, "w")
+    expire(conn, lease)
+    barrier = threading.Barrier(2)
+    out: dict = {}
+    errors: list[BaseException] = []
+
+    def run(name, fn):
+        try:
+            with connect(_schema_ready) as c:
+                barrier.wait()
+                out[name] = fn(c)
+        except BaseException as exc:
+            errors.append(exc)
+            barrier.abort()
+
+    threads = [
+        threading.Thread(target=run, args=("reap", frontier.reap)),
+        threading.Thread(target=run, args=("commit", lambda c: frontier.commit(c, lease))),
+    ]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert not errors
+    assert (out["reap"] == 1) != out["commit"]
+    assert row(conn, lease.id)[0] == ("queued" if out["reap"] == 1 else "done")

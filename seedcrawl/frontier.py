@@ -9,15 +9,21 @@ read then write open their own transaction block (a savepoint if the caller
 already has one), except `commit` and `fail`, which join the caller's.
 """
 
+import logging
 from dataclasses import dataclass
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 
 from seedcrawl.config import HOST_DELAY_SECONDS
 
+logger = logging.getLogger(__name__)
+
 MAX_ATTEMPTS = 3
 LEASE_CANDIDATES = 8
+# First key of the two-key advisory lock taken per host, so it cannot collide
+# with advisory locks used elsewhere (for example the reaper's).
+HOST_LOCK_NAMESPACE = 0x5EEDC
 
 
 @dataclass
@@ -55,16 +61,24 @@ def enqueue(
     return cur.rowcount == 1
 
 
-# Candidates are the best queued rows of running jobs whose host is free.
-# SKIP LOCKED lets concurrent workers pass over rows another worker is
-# already looking at instead of queueing behind them.
+# Candidates are the best queued row of each free host, across running jobs,
+# then the best 8 of those. One row per host keeps a hot domain with many
+# queued pages from filling every candidate slot with rows we cannot lease.
+# FOR UPDATE cannot be combined with DISTINCT, so the rows are picked in the
+# subquery and then locked by id in the outer query; SKIP LOCKED there passes
+# over any row a peer is leasing right now.
 _CANDIDATES = """
     SELECT f.id, f.job_id, f.url, f.domain, f.kind
     FROM frontier f
-    JOIN jobs j ON j.id = f.job_id AND j.status = 'running'
-    LEFT JOIN host_clock h ON h.host = f.domain
-    WHERE f.state = 'queued'
-      AND (h.next_allowed_at IS NULL OR h.next_allowed_at <= now())
+    WHERE f.id IN (
+        SELECT DISTINCT ON (f2.domain) f2.id
+        FROM frontier f2
+        JOIN jobs j ON j.id = f2.job_id AND j.status = 'running'
+        LEFT JOIN host_clock h ON h.host = f2.domain
+        WHERE f2.state = 'queued'
+          AND (h.next_allowed_at IS NULL OR h.next_allowed_at <= now())
+        ORDER BY f2.domain, f2.priority DESC, f2.seq ASC
+    )
     ORDER BY f.priority DESC, f.seq ASC
     FOR UPDATE OF f SKIP LOCKED
     LIMIT %s
@@ -73,10 +87,11 @@ _CANDIDATES = """
 # Claims the host for the duration of the lease. The WHERE makes the claim
 # atomic: it only succeeds if nobody else holds the host right now.
 _CLAIM_HOST = """
-    INSERT INTO host_clock (host, next_allowed_at)
-    VALUES (%(host)s, now() + make_interval(secs => %(secs)s))
+    INSERT INTO host_clock (host, next_allowed_at, holder)
+    VALUES (%(host)s, now() + make_interval(secs => %(secs)s), %(token)s)
     ON CONFLICT (host) DO UPDATE
-        SET next_allowed_at = now() + make_interval(secs => %(secs)s)
+        SET next_allowed_at = now() + make_interval(secs => %(secs)s),
+            holder = %(token)s
         WHERE host_clock.next_allowed_at <= now()
     RETURNING host
 """
@@ -84,10 +99,9 @@ _CLAIM_HOST = """
 _MARK_LEASED = """
     UPDATE frontier
     SET state = 'leased', attempts = attempts + 1, worker_id = %s,
-        lease_token = gen_random_uuid(),
+        lease_token = %s,
         lease_expires_at = now() + make_interval(secs => %s)
     WHERE id = %s
-    RETURNING lease_token
 """
 
 
@@ -102,39 +116,53 @@ def lease(conn: psycopg.Connection, worker_id: str, lease_seconds: int = 60) -> 
     leasing at this instant are skipped, not waited for.
 
     Locking: rows are taken with FOR UPDATE SKIP LOCKED. For the host we take
-    pg_try_advisory_xact_lock on the host name before touching host_clock. A
-    plain upsert would block on another transaction's uncommitted host_clock
-    row (or unique index entry for a new host) and serialise workers; the
-    try-lock instead makes us skip that candidate at once. Only the lock
-    holder can reach the upsert for a given host, so two workers can never
-    both claim it, and no worker ever waits on another, so there are no
-    deadlocks. A hash collision between two hosts only costs a skipped
-    candidate for the length of one short transaction.
+    a try-lock, pg_try_advisory_xact_lock(HOST_LOCK_NAMESPACE, hashtext(host)),
+    before the host_clock upsert. Only the lock holder can claim a given host
+    (including a host with no host_clock row yet, which row locks cannot
+    cover), and a worker that fails the try-lock skips that candidate instead
+    of waiting. The one place a lease can wait is on a host_clock row that a
+    committing worker has just released, until that worker's short
+    transaction ends; that wait cannot deadlock because the committer takes no
+    further locks. A hash collision between two hosts only costs a skipped
+    candidate.
+
+    Called inside an outer transaction, the advisory lock and host_clock row
+    stay held until the outer commit. A job stopped concurrently can still
+    receive one more lease; that is tolerated by design.
     """
+    token = uuid4()
     with conn.transaction():
         for cand in conn.execute(_CANDIDATES, (LEASE_CANDIDATES,)).fetchall():
             frontier_id, job_id, url, domain, kind = cand
             locked = conn.execute(
-                "SELECT pg_try_advisory_xact_lock(hashtext(%s))", (domain,)
+                "SELECT pg_try_advisory_xact_lock(%s, hashtext(%s))",
+                (HOST_LOCK_NAMESPACE, domain),
             ).fetchone()[0]
             if not locked:
                 continue
             claimed = conn.execute(
-                _CLAIM_HOST, {"host": domain, "secs": lease_seconds}
+                _CLAIM_HOST, {"host": domain, "secs": lease_seconds, "token": token}
             ).fetchone()
             if claimed is None:
                 continue
-            (token,) = conn.execute(
-                _MARK_LEASED, (worker_id, lease_seconds, frontier_id)
-            ).fetchone()
+            conn.execute(_MARK_LEASED, (worker_id, token, lease_seconds, frontier_id))
             return Lease(frontier_id, job_id, url, domain, kind, token)
     return None
 
 
-def _release_host(conn: psycopg.Connection, domain: str, host_delay: float) -> None:
+def _release_host(conn: psycopg.Connection, lease: Lease, host_delay: float) -> None:
+    """Start the politeness delay, but only if this lease still holds the host.
+
+    A lease that expired and lost the host to another worker must not shorten
+    that worker's hold.
+    """
     conn.execute(
-        "UPDATE host_clock SET next_allowed_at = now() + make_interval(secs => %s) WHERE host = %s",
-        (host_delay, domain),
+        """
+        UPDATE host_clock
+        SET next_allowed_at = now() + make_interval(secs => %s), holder = NULL
+        WHERE host = %s AND holder = %s
+        """,
+        (host_delay, lease.domain, lease.token),
     )
 
 
@@ -158,7 +186,7 @@ def commit(
     )
     if cur.rowcount != 1:
         return False
-    _release_host(conn, lease.domain, host_delay)
+    _release_host(conn, lease, host_delay)
     return True
 
 
@@ -172,8 +200,9 @@ def fail(
 
     The URL is requeued, or marked failed once it has used all its attempts.
     A stale token changes nothing. `error` is not stored: the schema has no
-    column for it; callers log it or write an event.
+    column for it; it is logged at info level.
     """
+    logger.info("fetch failed for %s (job %s): %s", lease.url, lease.job_id, error)
     cur = conn.execute(
         """
         UPDATE frontier
@@ -184,7 +213,7 @@ def fail(
         (MAX_ATTEMPTS, lease.id, lease.token),
     )
     if cur.rowcount == 1:
-        _release_host(conn, lease.domain, host_delay)
+        _release_host(conn, lease, host_delay)
 
 
 def reap(conn: psycopg.Connection) -> int:
