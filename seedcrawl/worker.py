@@ -1,9 +1,9 @@
-"""Crawl workers: the lease loop, the janitor and the command line.
+"""Crawl workers: the lease loop, the worker process and the command line.
 
     python -m seedcrawl.worker --workers N [--concurrency C] [--chaos] [--chaos-interval S]
 
 The parent process supervises N worker processes and restarts any that die.
-Each worker process runs C lease loops and one janitor task. Workers keep no
+Each worker process runs C lease loops and one janitor task (seedcrawl/janitor.py). Workers keep no
 state of their own: everything lives in Postgres, so any process can be
 killed at any moment. With --chaos the supervisor SIGKILLs a random worker
 process every S seconds to show that this holds.
@@ -21,26 +21,18 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from decimal import Decimal
 
-import psycopg
 from psycopg_pool import ConnectionPool
 
-from seedcrawl import db, frontier, jobs
-from seedcrawl.budget import stop_job
+from seedcrawl import db
 from seedcrawl.config import Settings
-from seedcrawl.crawl import Crawler, CrawlSettings, settle_failed_homes
-from seedcrawl.db import emit_event
+from seedcrawl.crawl import Crawler, CrawlSettings
 from seedcrawl.fetch import Fetcher
+from seedcrawl.janitor import janitor, pause
 from seedcrawl.llm import Client, ToolCaller
 
 logger = logging.getLogger(__name__)
 
-# First keys of advisory locks, distinct from frontier.HOST_LOCK_NAMESPACE and
-# db.EVENTS_LOCK_NAMESPACE.
-JANITOR_LOCK_NAMESPACE = 0x5EEDD
-JOB_START_LOCK_NAMESPACE = 0x5EEDF
-START_CANDIDATES = 20
 IO_THREADS_SPARE = 4
 QUICK_EXIT_SECONDS = 1.0
 RESTART_BACKOFF_MIN_SECONDS = 0.25
@@ -64,7 +56,7 @@ async def run(
     crawler = Crawler(pool, fetcher, client, settings)
     while not stop_event.is_set():
         if not await _work_one(crawler, worker_id):
-            await _pause(stop_event, random.uniform(*settings.idle_sleep))
+            await pause(stop_event, random.uniform(*settings.idle_sleep))
 
 
 async def _work_one(crawler: Crawler, worker_id: str) -> bool:
@@ -89,149 +81,6 @@ async def _work_one(crawler: Crawler, worker_id: str) -> bool:
         except Exception:
             logger.exception("could not give back %s; its lease will expire", lease.url)
     return True
-
-
-async def _pause(stop_event: asyncio.Event, seconds: float) -> None:
-    """Sleep, but wake as soon as a shutdown is requested."""
-    try:
-        await asyncio.wait_for(stop_event.wait(), timeout=seconds)
-    except TimeoutError:
-        pass
-
-
-async def janitor(
-    pool: ConnectionPool,
-    client: ToolCaller,
-    stop_event: asyncio.Event,
-    settings: CrawlSettings = CrawlSettings(),
-) -> None:
-    """Every janitor_interval: sweep (see `sweep`), and start at most one queued job.
-
-    Every worker process runs one. An advisory lock lets one sweep run at a
-    time across the cluster. Starting a job waits on a model call, so it runs
-    in its own task: a slow call never holds up reaping.
-    """
-    starter: asyncio.Task | None = None
-    try:
-        while not stop_event.is_set():
-            try:
-                await _in_thread(pool, _sweep_if_first, settings.daily_cap)
-            except Exception:
-                logger.exception("janitor sweep failed")
-            if starter is None or starter.done():
-                starter = asyncio.create_task(_start_next_job(pool, client, settings.daily_cap))
-            await _pause(stop_event, settings.janitor_interval)
-    finally:
-        if starter is not None:
-            starter.cancel()
-            await asyncio.gather(starter, return_exceptions=True)
-
-
-async def _in_thread(pool: ConnectionPool, fn: Callable, *args):
-    def call():
-        with pool.connection() as conn:
-            return fn(conn, *args)
-
-    return await asyncio.to_thread(call)
-
-
-def _sweep_if_first(conn: psycopg.Connection, daily_cap: Decimal) -> None:
-    # Session-level lock: if this process dies mid-sweep, Postgres drops the
-    # connection and the lock with it.
-    if not conn.execute("SELECT pg_try_advisory_lock(%s, 0)", (JANITOR_LOCK_NAMESPACE,)).fetchone()[0]:
-        return
-    try:
-        sweep(conn, daily_cap)
-    finally:
-        conn.execute("SELECT pg_advisory_unlock(%s, 0)", (JANITOR_LOCK_NAMESPACE,))
-
-
-def sweep(conn: psycopg.Connection, daily_cap: Decimal) -> None:
-    """Reap expired leases, settle domains whose homepage gave up, finish running
-    jobs that hit a limit or ran out of work, and settle finished jobs.
-
-    The emptiness check is safe without locks: new frontier rows only come
-    from a result transaction that also marks a leased row done, so a job
-    with no queued or leased rows can never gain any.
-    """
-    reaped = frontier.reap(conn)
-    if reaped:
-        logger.info("reaped %d expired leases", reaped)
-    settled = settle_failed_homes(conn)
-    if settled:
-        logger.warning("%d domains ran out of homepage attempts", settled)
-    rows = conn.execute(
-        """
-        SELECT j.id, EXISTS (
-            SELECT 1 FROM frontier f WHERE f.job_id = j.id AND f.state IN ('queued', 'leased')
-        )
-        FROM jobs j WHERE j.status = 'running'
-        """
-    ).fetchall()
-    for job_id, has_work in rows:
-        if not jobs.stop_if_over_budget(conn, job_id, daily_cap) and not has_work:
-            stop_job(conn, job_id, "done", "frontier_empty")
-    _settle_finished_jobs(conn)
-
-
-def _settle_finished_jobs(conn: psycopg.Connection) -> None:
-    """Emit job_settled, once, for each finished job with no lease left in flight.
-
-    Leases still running when a job finishes go on to charge pages and
-    spend, so job_finished cannot carry final numbers. job_settled can: no
-    lease means no more charges.
-    """
-    with conn.transaction():
-        rows = conn.execute(
-            """
-            UPDATE jobs j SET settled_at = now()
-            WHERE j.status IN ('done', 'stopped', 'failed') AND j.settled_at IS NULL
-              AND NOT EXISTS (SELECT 1 FROM frontier f WHERE f.job_id = j.id AND f.state = 'leased')
-            RETURNING j.id, j.pages_fetched, j.usd_spent
-            """
-        ).fetchall()
-        for job_id, pages_fetched, usd_spent in rows:
-            emit_event(conn, job_id, "job_settled", {"pages_fetched": pages_fetched, "usd_spent": str(usd_spent)})
-
-
-async def _start_next_job(pool: ConnectionPool, client: ToolCaller, daily_cap: Decimal) -> None:
-    """Start the oldest queued job that no other process is starting.
-
-    The claim is a session advisory lock per job rather than a row lock, so
-    no transaction stays open across the model call and a stop request for
-    the job is never kept waiting on it.
-    """
-    try:
-        conn = await asyncio.to_thread(pool.getconn)
-        try:
-            job_id = await asyncio.to_thread(_claim_queued_job, conn)
-            if job_id is None:
-                return
-            try:
-                await jobs.start_job(conn, job_id, client, daily_cap)
-            finally:
-                await asyncio.to_thread(_release_job_claim, conn, job_id)
-        finally:
-            await asyncio.to_thread(pool.putconn, conn)
-    except Exception:
-        logger.exception("starting a queued job failed")
-
-
-def _claim_queued_job(conn: psycopg.Connection) -> str | None:
-    rows = conn.execute(
-        "SELECT id FROM jobs WHERE status = 'queued' ORDER BY created_at LIMIT %s", (START_CANDIDATES,)
-    ).fetchall()
-    for (job_id,) in rows:
-        claimed = conn.execute(
-            "SELECT pg_try_advisory_lock(%s, hashtext(%s))", (JOB_START_LOCK_NAMESPACE, job_id)
-        ).fetchone()[0]
-        if claimed:
-            return job_id
-    return None
-
-
-def _release_job_claim(conn: psycopg.Connection, job_id: str) -> None:
-    conn.execute("SELECT pg_advisory_unlock(%s, hashtext(%s))", (JOB_START_LOCK_NAMESPACE, job_id))
 
 
 async def serve(
@@ -269,14 +118,21 @@ def stop_on_signals() -> asyncio.Event:
     return stop
 
 
-def use_io_threads(concurrency: int) -> None:
-    """Give this process's database and DNS calls their own thread pool.
+def io_slots(concurrency: int) -> int:
+    """Threads, and database connections, one worker process needs at most.
 
-    Every lease loop and its lease renewals run blocking calls in threads;
-    sizing the pool to the loops keeps a renewal from queueing behind
-    unrelated work until its lease has expired.
+    Each lease loop can have a work call and a lease renewal in flight at
+    once; the spare covers the janitor's sweep and the job starter, which
+    holds a connection across its model call.
     """
-    executor = ThreadPoolExecutor(max_workers=concurrency + IO_THREADS_SPARE, thread_name_prefix="seedcrawl-io")
+    return 2 * concurrency + IO_THREADS_SPARE
+
+
+def use_io_threads(concurrency: int) -> None:
+    """Give this process's database and DNS calls their own thread pool, sized
+    so a lease renewal never queues behind other work until its lease expires.
+    """
+    executor = ThreadPoolExecutor(max_workers=io_slots(concurrency), thread_name_prefix="seedcrawl-io")
     asyncio.get_running_loop().set_default_executor(executor)
 
 
@@ -293,7 +149,7 @@ async def _serve_with_settings(settings: Settings, concurrency: int) -> None:
     fetcher = Fetcher(settings.user_agent)
     client = Client(settings.anthropic_api_key)
     try:
-        with db.pool(settings.database_url, size=concurrency + IO_THREADS_SPARE) as pool:
+        with db.pool(settings.database_url, size=io_slots(concurrency)) as pool:
             await serve(pool, fetcher, client, concurrency, crawl_settings, stop)
     finally:
         await fetcher.aclose()

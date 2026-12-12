@@ -377,10 +377,10 @@ def _save_verdict(conn: psycopg.Connection, lease: Lease, outcome: Outcome) -> d
         (verdict.status, verdict.confidence, verdict.is_list, verdict.reason, stored_simhash,
          lease.job_id, lease.domain),
     ).fetchone()
-    return _judged_event(lease.domain, verdict, found_from, hops)
+    return judged_event(lease.domain, verdict, found_from, hops)
 
 
-def _judged_event(domain: str, verdict: Verdict, found_from: str | None, hops: int) -> dict:
+def judged_event(domain: str, verdict: Verdict, found_from: str | None, hops: int) -> dict:
     return {
         "domain": domain,
         "status": verdict.status,
@@ -390,31 +390,6 @@ def _judged_event(domain: str, verdict: Verdict, found_from: str | None, hops: i
         "hops": hops,
         "is_list": verdict.is_list,
     }
-
-
-def settle_failed_homes(conn: psycopg.Connection) -> int:
-    """Give an error verdict to candidates whose homepage row ran out of attempts.
-
-    Each lease counts as an attempt, so a homepage whose workers keep dying
-    ends up failed in the frontier; its domain must not stay a candidate in a
-    finished job. Returns how many domains were settled.
-    """
-    verdict = Verdict("error", 1.0, False, "attempts_exhausted", 0.0)
-    with conn.transaction():
-        rows = conn.execute(
-            """
-            UPDATE domains d
-            SET status = %s, confidence = %s, is_list = %s, reason = %s, judged_at = now()
-            FROM frontier f
-            WHERE f.job_id = d.job_id AND f.domain = d.domain AND f.kind = 'home'
-              AND f.state = 'failed' AND d.status = 'candidate'
-            RETURNING d.job_id, d.domain, d.found_from, d.hops
-            """,
-            (verdict.status, verdict.confidence, verdict.is_list, verdict.reason),
-        ).fetchall()
-        for job_id, domain, found_from, hops in rows:
-            emit_event(conn, job_id, "domain_judged", _judged_event(domain, verdict, found_from, hops))
-    return len(rows)
 
 
 def _follow_links(conn: psycopg.Connection, lease: Lease, source: Source, links: list[OutLink]) -> None:

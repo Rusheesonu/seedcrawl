@@ -135,6 +135,18 @@ def test_reap_requeues_killed_leases_until_the_poison_pill_limit(conn):
     assert frontier.lease(conn, "w") is None
 
 
+def test_reap_cancels_expired_leases_of_finished_jobs(conn):
+    """A finished job never leases again, so its dead leases go to cancelled, not back to the queue."""
+    make_job(conn)
+    frontier.enqueue(conn, "j1", "https://a.com/", "a.com", "seed", 1.0)
+    lease = frontier.lease(conn, "w")
+    expire(conn, lease)
+    conn.execute("UPDATE jobs SET status = 'stopped' WHERE id = 'j1'")
+    assert frontier.reap(conn) == 1
+    state, _, token, worker, _ = row(conn, lease.id)
+    assert (state, token, worker) == ("cancelled", None, None)
+
+
 def test_renew_extends_lease_and_host_hold(conn):
     make_job(conn)
     frontier.enqueue(conn, "j1", "https://a.com/", "a.com", "seed", 1.0)

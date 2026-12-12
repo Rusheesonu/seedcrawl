@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from seedcrawl import db, frontier, jobs, netguard, worker
+from seedcrawl import db, frontier, janitor, jobs, netguard, worker
 from seedcrawl import crawl as crawl_module
 from seedcrawl.crawl import Crawler, CrawlSettings, charge, from_bigint, to_bigint
 from seedcrawl.extract import simhash
@@ -142,7 +142,7 @@ def pool(conn, _schema_ready):
         yield connection_pool
 
 
-async def crawl(pool, judge, web, job_ids, workers=2, timeout=15.0, settings=SETTINGS, janitor=True):
+async def crawl(pool, judge, web, job_ids, workers=2, timeout=15.0, settings=SETTINGS, with_janitor=True):
     """Run real worker loops (and a janitor) until every job has finished."""
     fetcher = web.fetcher()
     stop = asyncio.Event()
@@ -150,8 +150,8 @@ async def crawl(pool, judge, web, job_ids, workers=2, timeout=15.0, settings=SET
         asyncio.create_task(worker.run(f"w{i}", pool, judge, stop, fetcher=fetcher, settings=settings))
         for i in range(workers)
     ]
-    if janitor:
-        tasks.append(asyncio.create_task(worker.janitor(pool, judge, stop, settings)))
+    if with_janitor:
+        tasks.append(asyncio.create_task(janitor.janitor(pool, judge, stop, settings)))
     try:
         async with asyncio.timeout(timeout):
             while not await asyncio.to_thread(_all_finished, pool, job_ids):
@@ -621,7 +621,7 @@ async def test_worker_stops_job_on_pages_budget(conn, pool, fake_dns):
     judge = FakeJudge()
     job_id = await start_with_seed(conn, judge, SEEDS[0], budget=Budget(pages=3, usd=Decimal("1"), minutes=5))
 
-    await crawl(pool, judge, FakeWeb(), [job_id], janitor=False)
+    await crawl(pool, judge, FakeWeb(), [job_id], with_janitor=False)
 
     assert job_status(conn, job_id) == ("done", "budget_pages")
     pages = conn.execute("SELECT pages_fetched FROM jobs WHERE id = %s", (job_id,)).fetchone()[0]
@@ -692,13 +692,13 @@ async def test_job_settled_once_its_last_lease_is_done(conn, fake_dns):
     lease = frontier.lease(conn, "late-worker", lease_seconds=30)
     jobs.stop_job(conn, job_id, "stopped", "user")
 
-    worker.sweep(conn, SETTINGS.daily_cap)
+    janitor.sweep(conn, SETTINGS.daily_cap)
     assert settled_events(conn, job_id) == []
 
     charge(conn, job_id, pages=1, usd=Decimal("0.001"))
     assert frontier.commit(conn, lease)
-    worker.sweep(conn, SETTINGS.daily_cap)
-    worker.sweep(conn, SETTINGS.daily_cap)
+    janitor.sweep(conn, SETTINGS.daily_cap)
+    janitor.sweep(conn, SETTINGS.daily_cap)
 
     [settled] = settled_events(conn, job_id)
     assert (settled["pages_fetched"], Decimal(settled["usd_spent"])) == (1, EXPANSION_USD + Decimal("0.001"))
@@ -733,3 +733,17 @@ async def test_renewal_that_finds_the_lease_gone_abandons_the_work(conn, pool, f
     assert time.monotonic() - started < 2
     assert domain_row(conn, job_id, "brindle-beans.com")[0] == "candidate"
     assert judged_events(conn, job_id) == []
+
+
+async def test_job_is_not_settled_while_its_start_is_claimed(conn, _schema_ready):
+    """A starter still inside its model call may yet charge the job, so the job is not settled."""
+    job_id = jobs.create_job(conn, None, SEEDS[:1], LOOKING_FOR, BUDGET)
+    jobs.stop_job(conn, job_id, "stopped", "user")
+    with db.connect(_schema_ready) as starter:
+        starter.execute(
+            "SELECT pg_advisory_lock(%s, hashtext(%s))", (janitor.JOB_START_LOCK_NAMESPACE, job_id)
+        )
+        janitor.sweep(conn, SETTINGS.daily_cap)
+        assert settled_events(conn, job_id) == []
+    janitor.sweep(conn, SETTINGS.daily_cap)
+    assert len(settled_events(conn, job_id)) == 1

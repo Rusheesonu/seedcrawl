@@ -267,15 +267,22 @@ def renew(conn: psycopg.Connection, lease: Lease, lease_seconds: float) -> bool:
 def reap(conn: psycopg.Connection) -> int:
     """Return expired leases to the queue; return how many rows changed.
 
-    Rows leased MAX_REAP_ATTEMPTS times become failed instead. Clearing the
-    token is what fences out the worker that held the lease.
+    Rows leased MAX_REAP_ATTEMPTS times become failed instead, and rows of a
+    job that is no longer running become cancelled, since that job never
+    leases again. Clearing the token is what fences out the worker that held
+    the lease.
     """
     cur = conn.execute(
         """
-        UPDATE frontier
-        SET state = CASE WHEN attempts >= %s THEN 'failed' ELSE 'queued' END,
+        UPDATE frontier f
+        SET state = CASE
+                WHEN j.status <> 'running' THEN 'cancelled'
+                WHEN f.attempts >= %s THEN 'failed'
+                ELSE 'queued'
+            END,
             lease_token = NULL, lease_expires_at = NULL, worker_id = NULL
-        WHERE state = 'leased' AND lease_expires_at < now()
+        FROM jobs j
+        WHERE j.id = f.job_id AND f.state = 'leased' AND f.lease_expires_at < now()
         """,
         (MAX_REAP_ATTEMPTS,),
     )
