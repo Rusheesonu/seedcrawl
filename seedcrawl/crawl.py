@@ -7,8 +7,10 @@ phases:
    outside any database transaction. Every page fetch is reserved against the
    job's page budget and logged in fetch_log before the request goes out, so a
    worker killed mid-fetch still leaves a trace and its page is still counted,
-   and the budget is never overshot. A refused reservation sends nothing: the
-   lease is cancelled and the job stops on budget_pages.
+   and the budget is never overshot. A refused reservation sends nothing. A
+   lease that has fetched nothing yet is then cancelled (and the job stopped
+   on budget_pages); one that already fetched its homepage judges that page
+   alone and commits as usual.
 2. The judge's cost is charged in its own small transaction as soon as the
    call returns. Spend is reported even if the result is then dropped.
 3. One transaction records everything the lease found and marks it done with
@@ -85,6 +87,10 @@ class PageBudgetSpent(Exception):
     """The job had no page left in its budget (or had stopped); nothing was sent."""
 
 
+class LeaseFenced(Exception):
+    """The lease was no longer current when a page was reserved; nothing was sent."""
+
+
 @dataclass
 class Outcome:
     """What the network phase of one lease produced."""
@@ -138,10 +144,15 @@ class Crawler:
         if work.cancelled():
             logger.info("lost the lease on %s mid-work, dropping it", lease.url)
             return False
+        if isinstance(work.exception(), LeaseFenced):
+            logger.info("lease on %s was fenced out before its fetch, dropping it", lease.url)
+            return False
         if isinstance(work.exception(), PageBudgetSpent):
+            # Nothing was fetched for this lease. Once the job has stopped,
+            # fail() cancels the row, so the URL is neither lost nor failed.
             logger.info("no page left in the budget for %s, cancelling it", lease.url)
             await self._db(jobs.stop_if_over_budget, lease.job_id, self.settings.daily_cap)
-            await self._db(frontier.cancel_unfetched, lease, self.settings.host_delay)
+            await self.give_back(lease, "page_budget_spent")
             return False
         source, outcome = work.result()
         return await self._record(lease, source, outcome)
@@ -192,7 +203,7 @@ class Crawler:
                 text = await self._second_page_text(lease, worker_id, home)
             outcome.verdict, outcome.simhash = await self._judge_text(lease, source, text)
             outcome.usd = Decimal(str(outcome.verdict.usd))
-            await self._db(charge, lease.job_id, 0, outcome.usd)
+            await self._db(charge, lease.job_id, outcome.usd)
             outcome.read_links(home)
         return outcome
 
@@ -219,14 +230,19 @@ class Crawler:
         """Text of one more page for a near-empty homepage (often a JS-only site).
 
         The host is still held by this lease, so waiting out the politeness
-        delay keeps us at one request per host at a time.
+        delay keeps us at one request per host at a time. If the job has no
+        page left for it, the homepage text is judged alone: the homepage is
+        paid for, so its lease still finishes.
         """
         peers = peer_pages(home.html or "", home.final_url, limit=1)
         url = peers[0] if peers else urljoin(lease.url, "/about")
         if not await self.fetcher.allowed(url):
             return ""
         await asyncio.sleep(self.settings.host_delay)
-        page = await self._fetch(lease, worker_id, url)
+        try:
+            page = await self._fetch(lease, worker_id, url)
+        except PageBudgetSpent:
+            return home.text
         return page.text if rule_verdict(page) is None else ""
 
     async def _judge_text(self, lease: Lease, source: Source, text: str) -> tuple[Verdict, int | None]:
@@ -239,8 +255,6 @@ class Crawler:
 
     async def _fetch(self, lease: Lease, worker_id: str, url: str) -> FetchResult:
         log_id = await self._db(_start_fetch, lease, worker_id, url)
-        if log_id is None:
-            raise PageBudgetSpent(url)
         page = await self.fetcher.fetch(url)
         await self._db(_log_fetch_status, log_id, page.status)
         return page
@@ -270,17 +284,24 @@ def _load_source(conn: psycopg.Connection, lease: Lease) -> Source:
     return Source(looking_for, terms or [], status, confidence or 0.0, bool(is_list), hops)
 
 
-def _start_fetch(conn: psycopg.Connection, lease: Lease, worker_id: str, url: str) -> int | None:
+def _start_fetch(conn: psycopg.Connection, lease: Lease, worker_id: str, url: str) -> int:
     """Reserve the page and log the request before it goes out. Returns the fetch_log id.
 
-    Returns None, logging nothing, when the job is not running or has no page
-    left; the request must then not be sent. The reservation that takes the
-    job to its page budget stops the job.
+    Raises LeaseFenced if the lease is no longer current, and PageBudgetSpent
+    if the job is not running or has no page left; either way nothing is
+    logged and the request must not be sent. The reservation that takes the
+    job to its page budget stops the job; if that stop fails, the page is
+    still paid for and fetched, and the next refused reservation or the
+    janitor stops the job.
     """
     with conn.transaction():
-        reserved = budget.reserve_page(conn, lease.job_id)
+        reserved = budget.reserve_page(conn, lease.job_id, lease.id, lease.token)
         if reserved is None:
-            return None
+            current = conn.execute(
+                "SELECT 1 FROM frontier WHERE id = %s AND lease_token = %s AND state = 'leased'",
+                (lease.id, lease.token),
+            ).fetchone()
+            raise PageBudgetSpent(url) if current else LeaseFenced(url)
         pages_fetched, budget_pages = reserved
         log_id = conn.execute(
             """
@@ -290,9 +311,19 @@ def _start_fetch(conn: psycopg.Connection, lease: Lease, worker_id: str, url: st
             """,
             (lease.job_id, url, worker_id, lease.token),
         ).fetchone()[0]
-        _emit_curve(conn, lease.job_id, pages_fetched, 1)
+        # The reservation holds the job row lock until this commits, so each
+        # multiple of 50 is crossed by exactly one reservation.
+        if pages_fetched % CURVE_EVERY_PAGES == 0:
+            relevant = conn.execute(
+                "SELECT count(*) FROM domains WHERE job_id = %s AND status = 'relevant' AND hops >= 1",
+                (lease.job_id,),
+            ).fetchone()[0]
+            emit_event(conn, lease.job_id, "curve", {"pages": pages_fetched, "relevant": relevant})
     if pages_fetched >= budget_pages:
-        budget.stop_job(conn, lease.job_id, "done", "budget_pages")
+        try:
+            budget.stop_job(conn, lease.job_id, "done", "budget_pages")
+        except psycopg.Error:
+            logger.exception("could not stop job %s on its page budget", lease.job_id)
     return log_id
 
 
@@ -316,36 +347,16 @@ def from_bigint(stored: int) -> int:
     return stored & _UINT64
 
 
-def charge(conn: psycopg.Connection, job_id: str, pages: int, usd: Decimal) -> None:
-    """Charge pages and spend to a job; emit a curve event when pages cross a multiple of 50.
+def charge(conn: psycopg.Connection, job_id: str, usd: Decimal) -> None:
+    """Charge spend to a job and to today's global spend, together.
 
-    The job row stays locked from the charge to the end of this transaction,
-    so the total read back is exactly this charge's and each multiple of 50 is
-    crossed by exactly one caller. A finished job still gets charged for work
-    in flight, but its discovery curve has ended.
+    Pages are not charged here: each is reserved by `_start_fetch` before its
+    request. A finished job still gets charged for work in flight.
     """
-    if pages == 0 and usd == 0:
+    if usd == 0:
         return
     with conn.transaction():
-        budget.charge(conn, job_id, pages=pages, usd=usd)
-        total, running = conn.execute(
-            "SELECT pages_fetched, status = 'running' FROM jobs WHERE id = %s", (job_id,)
-        ).fetchone()
-        if running:
-            _emit_curve(conn, job_id, total, pages)
-
-
-def _emit_curve(conn: psycopg.Connection, job_id: str, total: int, pages: int) -> None:
-    """Emit a curve event if adding `pages` took the job's total across a multiple of 50.
-
-    Call with the job row locked by the update that added them.
-    """
-    if total // CURVE_EVERY_PAGES > (total - pages) // CURVE_EVERY_PAGES:
-        relevant = conn.execute(
-            "SELECT count(*) FROM domains WHERE job_id = %s AND status = 'relevant' AND hops >= 1",
-            (job_id,),
-        ).fetchone()[0]
-        emit_event(conn, job_id, "curve", {"pages": total, "relevant": relevant})
+        budget.charge(conn, job_id, usd=usd)
 
 
 def record_result(

@@ -10,6 +10,7 @@ import asyncio
 import re
 import threading
 import time
+import uuid
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -344,14 +345,14 @@ async def test_fenced_worker_writes_nothing(conn, pool, fake_dns):
 
 def test_curve_event_every_50_pages(conn):
     job_id = jobs.create_job(conn, None, SEEDS[:1], LOOKING_FOR, BUDGET)
-    conn.execute("UPDATE jobs SET status = 'running' WHERE id = %s", (job_id,))
-    charge(conn, job_id, pages=49, usd=Decimal("0"))
-    charge(conn, job_id, pages=2, usd=Decimal("0"))
-    charge(conn, job_id, pages=1, usd=Decimal("0"))
+    conn.execute("UPDATE jobs SET status = 'running', pages_fetched = 48 WHERE id = %s", (job_id,))
+    lease = frontier.lease(conn, "w")
+    for _ in range(3):
+        crawl_module._start_fetch(conn, lease, "w", lease.url)
     curves = conn.execute(
         "SELECT payload FROM events WHERE job_id = %s AND type = 'curve'", (job_id,)
     ).fetchall()
-    assert curves == [({"pages": 51, "relevant": 0},)]
+    assert curves == [({"pages": 50, "relevant": 0},)]
 
 
 @pytest.mark.parametrize(
@@ -649,6 +650,9 @@ async def test_page_budget_is_exact_under_concurrent_loops(conn, _schema_ready, 
         await crawl(wide_pool, judge, web, [job_id], workers=16, with_janitor=False)
 
     assert job_status(conn, job_id) == ("done", "budget_pages")
+    assert conn.execute(
+        "SELECT count(*) FROM events WHERE job_id = %s AND type = 'job_finished'", (job_id,)
+    ).fetchone() == (1,)
     assert conn.execute("SELECT pages_fetched FROM jobs WHERE id = %s", (job_id,)).fetchone() == (7,)
     assert conn.execute("SELECT count(*) FROM fetch_log WHERE job_id = %s", (job_id,)).fetchone() == (7,)
     page_requests = [request for request in web.requests if request[1] != "/robots.txt"]
@@ -735,10 +739,11 @@ async def test_result_write_retries_after_a_deadlock(conn, pool, fake_dns, monke
 
 def test_no_curve_events_after_the_job_finished(conn):
     job_id = jobs.create_job(conn, None, SEEDS[:1], LOOKING_FOR, BUDGET)
-    conn.execute("UPDATE jobs SET status = 'running' WHERE id = %s", (job_id,))
-    charge(conn, job_id, pages=49, usd=Decimal("0"))
+    conn.execute("UPDATE jobs SET status = 'running', pages_fetched = 49 WHERE id = %s", (job_id,))
+    lease = frontier.lease(conn, "w")
     jobs.stop_job(conn, job_id, "stopped", "user")
-    charge(conn, job_id, pages=2, usd=Decimal("0"))
+    with pytest.raises(crawl_module.PageBudgetSpent):
+        crawl_module._start_fetch(conn, lease, "w", lease.url)
     assert conn.execute("SELECT count(*) FROM events WHERE type = 'curve'").fetchone() == (0,)
 
 
@@ -746,12 +751,13 @@ async def test_job_settled_once_its_last_lease_is_done(conn, fake_dns):
     judge = FakeJudge()
     job_id = await start_with_seed(conn, judge, SEEDS[0])
     lease = frontier.lease(conn, "late-worker", lease_seconds=30)
+    crawl_module._start_fetch(conn, lease, "late-worker", lease.url)
     jobs.stop_job(conn, job_id, "stopped", "user")
 
     janitor.sweep(conn, SETTINGS.daily_cap)
     assert settled_events(conn, job_id) == []
 
-    charge(conn, job_id, pages=1, usd=Decimal("0.001"))
+    charge(conn, job_id, usd=Decimal("0.001"))
     assert frontier.commit(conn, lease)
     janitor.sweep(conn, SETTINGS.daily_cap)
     janitor.sweep(conn, SETTINGS.daily_cap)
@@ -803,3 +809,59 @@ async def test_job_is_not_settled_while_its_start_is_claimed(conn, _schema_ready
         assert settled_events(conn, job_id) == []
     janitor.sweep(conn, SETTINGS.daily_cap)
     assert len(settled_events(conn, job_id)) == 1
+
+
+async def test_job_stopping_before_the_second_page_still_records_the_home(conn, pool, fake_dns):
+    """A lease that already fetched its homepage is judged on it and committed, not dropped."""
+    judge = FakeJudge()
+    job_id = await start_with_seed(conn, judge, SEEDS[0])
+    frontier.claim_domain(conn, job_id, "hushed-coffee.com", 1, SEEDS[0], "a roaster", 0.5)
+    frontier.enqueue(conn, job_id, "https://hushed-coffee.com/", "hushed-coffee.com", "home", 2.0)
+    conn.execute("UPDATE frontier SET state = 'cancelled' WHERE job_id = %s AND kind = 'seed'", (job_id,))
+    lease = frontier.lease(conn, "w", lease_seconds=30)
+    web = FakeWeb()
+    web.pages["hushed-coffee.com", "/"] = html_page("Coffee.")
+
+    async def stop_after_home(host, path):
+        if path == "/":
+            await asyncio.to_thread(jobs.stop_job, conn, job_id, "stopped", "user")
+
+    web.before_response = stop_after_home
+    fetcher = web.fetcher()
+    crawler = Crawler(pool, fetcher, judge, SETTINGS)
+    assert await crawler.process(lease, "w") is True
+    await fetcher.aclose()
+
+    assert ("hushed-coffee.com", "/about") not in web.requests
+    status, reason = domain_row(conn, job_id, "hushed-coffee.com")[:2]
+    assert (status, reason) == ("unreadable", "too_little_text")
+    assert conn.execute("SELECT state FROM frontier WHERE id = %s", (lease.id,)).fetchone() == ("done",)
+    pages = conn.execute("SELECT pages_fetched FROM jobs WHERE id = %s", (job_id,)).fetchone()[0]
+    assert conn.execute("SELECT count(*) FROM fetch_log WHERE job_id = %s", (job_id,)).fetchone() == (pages,)
+    assert pages == 1
+
+
+async def test_stale_lease_cannot_reserve_a_page(conn, pool, fake_dns):
+    judge = FakeJudge()
+    job_id = await start_with_seed(conn, judge, SEEDS[0], budget=Budget(pages=5, usd=Decimal("1"), minutes=5))
+    lease = frontier.lease(conn, "w", lease_seconds=30)
+    stale = replace(lease, token=uuid.uuid4())
+    web = FakeWeb()
+    fetcher = web.fetcher()
+
+    async def allow_all(url):
+        return True
+
+    fetcher.allowed = allow_all
+    crawler = Crawler(pool, fetcher, judge, SETTINGS)
+    assert await crawler.process(stale, "w") is False
+    await fetcher.aclose()
+
+    assert web.requests == []
+    assert conn.execute("SELECT pages_fetched FROM jobs WHERE id = %s", (job_id,)).fetchone() == (0,)
+    assert conn.execute("SELECT count(*) FROM fetch_log WHERE job_id = %s", (job_id,)).fetchone() == (0,)
+    assert job_status(conn, job_id) == ("running", None)
+    assert conn.execute("SELECT state, lease_token FROM frontier WHERE id = %s", (lease.id,)).fetchone() == (
+        "leased",
+        lease.token,
+    )

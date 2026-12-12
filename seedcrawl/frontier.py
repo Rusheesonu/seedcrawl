@@ -221,41 +221,25 @@ def fail(
     """Give a leased URL back after a failed fetch, if this lease is current.
 
     The URL is requeued, or marked failed once it has used all its attempts.
-    A stale token changes nothing. `error` is not stored: the schema has no
+    If its job is no longer running it is cancelled instead, like the job's
+    queued rows, since that job never leases again. A stale token changes
+    nothing. `error` is not stored: the schema has no
     column for it; it is logged at info level.
     """
     logger.info("fetch failed for %s (job %s): %s", lease.url, lease.job_id, error)
     cur = conn.execute(
         """
-        UPDATE frontier
-        SET state = CASE WHEN attempts >= %s THEN 'failed' ELSE 'queued' END,
-            lease_token = NULL, lease_expires_at = NULL, worker_id = NULL
-        WHERE id = %s AND lease_token = %s AND state = 'leased'
-        """,
-        (MAX_ATTEMPTS, lease.id, lease.token),
-    )
-    if cur.rowcount == 1:
-        _release_host(conn, lease, host_delay)
-
-
-def cancel_unfetched(
-    conn: psycopg.Connection, lease: Lease, host_delay: float = HOST_DELAY_SECONDS
-) -> None:
-    """Give back a leased URL that was never fetched because its job ran out of pages.
-
-    The row is cancelled like the job's queued rows once the job has stopped
-    (or requeued if the job still runs). It is neither done nor failed. A
-    stale token changes nothing.
-    """
-    cur = conn.execute(
-        """
         UPDATE frontier f
-        SET state = CASE WHEN j.status <> 'running' THEN 'cancelled' ELSE 'queued' END,
+        SET state = CASE
+                WHEN j.status <> 'running' THEN 'cancelled'
+                WHEN f.attempts >= %s THEN 'failed'
+                ELSE 'queued'
+            END,
             lease_token = NULL, lease_expires_at = NULL, worker_id = NULL
         FROM jobs j
         WHERE j.id = f.job_id AND f.id = %s AND f.lease_token = %s AND f.state = 'leased'
         """,
-        (lease.id, lease.token),
+        (MAX_ATTEMPTS, lease.id, lease.token),
     )
     if cur.rowcount == 1:
         _release_host(conn, lease, host_delay)
