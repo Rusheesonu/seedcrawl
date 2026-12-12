@@ -249,11 +249,18 @@ def _budget(meta: dict) -> str:
     return f"{budget['pages']:,} / ${budget['usd']} / {budget['minutes']}"
 
 
+COMPARED_MODES = ("priority", "fifo")
+
+
 def settings_differences(runs: list[Run]) -> dict[str, list[str]]:
-    """What differs between the runs of each vertical, for verticals whose runs are not like for like."""
+    """What differs between a vertical's priority and fifo runs, for verticals where they are not like for like.
+
+    The chaos run is not part of that comparison, so its settings are left out.
+    """
     differences = {}
-    for vertical in sorted({run.vertical for run in runs}):
-        group = [run for run in runs if run.vertical == vertical]
+    compared = [run for run in runs if run.mode in COMPARED_MODES]
+    for vertical in sorted({run.vertical for run in compared}):
+        group = [run for run in compared if run.vertical == vertical]
         commits = {str(run.meta.get("git_commit", "unknown")) for run in group}
         budgets = {_budget(run.meta) for run in group}
         differ = [label for label, values in (("git commit", commits), ("budget", budgets)) if len(values) > 1]
@@ -265,14 +272,15 @@ def settings_differences(runs: list[Run]) -> dict[str, list[str]]:
 def _settings_warnings(runs: list[Run]) -> str:
     """One line per vertical whose runs differ in code or budget, so are not like for like."""
     return "\n".join(
-        f"Warning: the {vertical} runs differ in {' and '.join(differ)}, so they do not compare like for like.\n"
+        f"Warning: the {vertical} priority and fifo runs differ in {' and '.join(differ)}, so they do not compare like for like.\n"
         for vertical, differ in settings_differences(runs).items()
     )
 
 
 def _seed_link_lines(targets: dict[str, KnownTargets]) -> str:
     lines = [
-        f"- {vertical}: {t.linked_from_seed_pages} of {t.known} known domains are linked from a seed page.\n"
+        f"- {vertical}: {t.linked_from_seed_pages} of {t.known} known domains (seed domains left out, as in recall)"
+        " are linked from a seed page.\n"
         for vertical, t in sorted(targets.items())
         if t.linked_from_seed_pages is not None
     ]

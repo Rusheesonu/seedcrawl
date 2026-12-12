@@ -84,7 +84,8 @@ class KnownTargets:
     """A vertical's known list, as recall denominators shared by all its runs.
 
     `all_known` leaves out the vertical's seed domains: a seed is not a
-    discovery. `beyond_seed_pages` also leaves out every known domain a seed
+    discovery. `known` and `linked_from_seed_pages` count within it, so they
+    share the recall denominator. `beyond_seed_pages` also leaves out every known domain a seed
     page links to (bench/verticals/<vertical>.seed_links.json), or is None
     when those links were not recorded.
     """
@@ -100,12 +101,12 @@ def known_targets(vertical: dict, seed_links: dict | None) -> KnownTargets:
     seeds = vertical.get("seeds") or []
     all_known = frozenset(known - {registrable_domain(url) for url in seeds})
     if seed_links is None:
-        return KnownTargets(len(known), None, all_known, None)
+        return KnownTargets(len(all_known), None, all_known, None)
     recorded = [page["url"] for page in seed_links["pages"]]
     if recorded != seeds:
         raise ValueError("seed links were recorded for other seeds; run bench/seed_links.py again")
     linked = {domain for page in seed_links["pages"] for domain in page["domains"]}
-    return KnownTargets(len(known), len(known & linked), all_known, all_known - linked)
+    return KnownTargets(len(all_known), len(all_known & linked), all_known, all_known - linked)
 
 
 def quality(run: Run, targets: KnownTargets) -> Quality:

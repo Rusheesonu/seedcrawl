@@ -57,9 +57,9 @@
             <li><strong>Readable text.</strong> Scripts, styles, navigation and footers are stripped. If what is
               left is shorter than <span data-fact="min_readable_chars"></span> characters, I read one more page:
               a same-site page whose link looks like a list of partners or stockists, or else /about. Still too
-              short, and the domain is unreadable. That includes a home page whose redirects fail (more than
-              <span data-fact="max_redirects"></span>, or one with no target): it yields no text, so after the
-              extra page it ends unreadable.</li>
+              short, and the domain is unreadable. A home page whose redirects fail (more than
+              <span data-fact="max_redirects"></span>, or one with no target) yields no text, so it is handled like a
+              near-empty page.</li>
             <li><strong>Copies are caught.</strong> Text of at least <span data-fact="simhash_min_words"></span>
               words gets a simhash. A home page that is a near copy of one already judged in this crawl is marked
               not relevant without a model call.</li>

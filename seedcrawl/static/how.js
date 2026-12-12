@@ -770,15 +770,24 @@
     return ticks;
   }
 
+  // The usable points of one curve; empty when there are none.
   function validCurve(points) {
-    return Array.isArray(points) && points.filter((p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]));
+    return Array.isArray(points) ? points.filter((p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1])) : [];
+  }
+
+  function curveSeries(curves) {
+    return MODES.map(([mode]) => ({ mode, points: validCurve(curves && curves[mode]) })).filter((s) => s.points.length);
   }
 
   function drawCurves(width, curves) {
-    const series = MODES.map(([mode, name]) => ({ mode, name, points: validCurve(curves[mode]) }))
-      .filter((s) => s.points && s.points.length);
+    const series = curveSeries(curves);
+    const ends = series.map((s) => {
+      const last = s.points[s.points.length - 1];
+      return { last, text: (s.mode === "priority" ? "priority " : "FIFO ") + fmt(last[1]) };
+    });
+    const labelW = Math.max(...ends.map((e) => measure(e.text, 400, 13)));
     const height = 240;
-    const m = { top: 24, right: 104, bottom: 40, left: 44 };
+    const m = { top: 24, right: Math.ceil(labelW) + 16, bottom: 40, left: 44 };
     const plotW = Math.max(40, width - m.left - m.right);
     const plotH = height - m.top - m.bottom;
     const xs = wholeTicks(Math.max(...series.flatMap((s) => s.points.map((p) => p[0]))));
@@ -795,25 +804,25 @@
     });
     svg.append(svgNode("text", { class: "d-small", x: m.left + plotW, y: height - 4, "text-anchor": "end" }, "Pages fetched"));
     svg.append(svgNode("text", { class: "d-small", x: m.left - 8, y: 12 }, "Relevant domains"));
-    const ends = [];
     series.forEach((s) => {
       const d = s.points.map((p, i) => (i ? "L" : "M") + sx(p[0]).toFixed(1) + " " + sy(p[1]).toFixed(1)).join(" ");
       svg.append(svgNode("path", { class: s.mode === "priority" ? "d-curve" : "d-curve-fifo", d: d }));
-      const last = s.points[s.points.length - 1];
-      ends.push({ x: sx(last[0]), y: sy(last[1]), text: (s.mode === "priority" ? "priority " : "FIFO ") + fmt(last[1]) });
     });
-    ends.sort((a, b) => a.y - b.y);
+    // End labels sit right of the line end, kept clear of the x tick labels below the axis
+    // and of each other, working upwards from the lowest.
+    const lowest = m.top + plotH - 10;
+    ends.forEach((e) => { e.y = Math.min(sy(e.last[1]), lowest); });
+    ends.sort((a, b) => b.y - a.y);
     ends.forEach((e, i) => {
-      const y = i && e.y - ends[i - 1].labelY < 16 ? ends[i - 1].labelY + 16 : e.y;
-      e.labelY = y;
-      svg.append(svgNode("text", { class: "d-text", x: e.x + 8, y: y, "dominant-baseline": "central" }, e.text));
+      if (i && ends[i - 1].y - e.y < 16) e.y = ends[i - 1].y - 16;
+      svg.append(svgNode("text", { class: "d-text", x: sx(e.last[0]) + 8, y: e.y, "dominant-baseline": "central" }, e.text));
     });
     return svg;
   }
 
   function curvesBlock(data) {
     const curves = data.curves && typeof data.curves === "object" ? data.curves : {};
-    const verticals = Object.keys(curves).filter((v) => MODES.some(([mode]) => validCurve(curves[v][mode])));
+    const verticals = Object.keys(curves).filter((v) => curveSeries(curves[v]).length);
     if (!verticals.length) return null;
     const figure = el("figure", "bench-curves");
     const grid = el("div", "bench-curve-grid");

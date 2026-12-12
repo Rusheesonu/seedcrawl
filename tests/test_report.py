@@ -43,7 +43,7 @@ def write_bench(tmp_path):
         f"seeds:\n  - {SEED}\nknown:\n" + "".join(f"  - {d}\n" for d in known)
     )
     (verticals / "coffee.seed_links.json").write_text(json.dumps(
-        {"pages": [{"url": SEED, "status": 200, "domains": ["a.com", "c.com", "other.com"]}]}
+        {"pages": [{"url": SEED, "status": 200, "domains": ["a.com", "c.com", "other.com", "seed.com"]}]}
     ))
     (verticals / "devtools.yaml").write_text("known:\n  - x.dev\n")
     (precision_dir / "precision_coffee.csv").write_text(
@@ -177,14 +177,14 @@ def test_settings_row_shows_commit_and_whether_the_tree_was_clean(bench):
 def test_runs_that_differ_in_code_or_budget_are_flagged(bench):
     markdown = (bench / "RESULTS.md").read_text()
 
-    assert "Warning: the coffee runs differ in git commit and budget" in markdown
+    assert "Warning: the coffee priority and fifo runs differ in git commit and budget" in markdown
     assert "the devtools runs" not in markdown
 
 
 def test_seed_page_overlap_is_stated_once_per_vertical(bench):
     markdown = (bench / "RESULTS.md").read_text()
 
-    assert "- coffee: 2 of 6 known domains are linked from a seed page." in markdown
+    assert "- coffee: 2 of 5 known domains (seed domains left out, as in recall) are linked from a seed page." in markdown
     assert "- devtools:" not in markdown
 
 
@@ -263,5 +263,18 @@ def test_results_json_carries_the_warnings_and_seed_page_overlap(bench):
     data = json.loads((bench / "results.json").read_text())
 
     assert data["settings_differ"] == {"coffee": ["git commit", "budget"]}
-    assert data["targets"]["coffee"] == {"known": 6, "linked_from_seed_pages": 2}
+    assert data["targets"]["coffee"] == {"known": 5, "linked_from_seed_pages": 2}
     assert data["targets"]["devtools"] == {"known": 1, "linked_from_seed_pages": None}
+
+
+def test_a_chaos_run_at_other_settings_does_not_flag_the_comparison(tmp_path):
+    results = tmp_path / "results"
+    same = {"git_commit": "abc", "budget": {"pages": 100, "usd": "1", "minutes": 10}}
+    for mode, meta in (("priority", same), ("fifo", same), ("chaos", {**same, "git_commit": "def"})):
+        write_run(results, "2026-12-14", f"coffee-{mode}", job=job_row(1, "0", START, START, "done"),
+                  domains=[], meta=meta)
+
+    write_report(results, tmp_path / "verticals", tmp_path / "precision", tmp_path / "out")
+
+    assert json.loads((tmp_path / "out" / "results.json").read_text())["settings_differ"] == {}
+    assert "Warning" not in (tmp_path / "out" / "RESULTS.md").read_text()
