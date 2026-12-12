@@ -202,6 +202,15 @@ def test_fail_is_fenced_and_retries_until_attempts_exhausted(conn):
     assert row(conn, lease.id)[0] == "failed"
 
 
+def test_fail_cancels_instead_of_requeueing_in_a_stopped_job(conn):
+    make_job(conn)
+    frontier.enqueue(conn, "j1", "https://a.com/", "a.com", "seed", 1.0)
+    lease = frontier.lease(conn, "w")
+    conn.execute("UPDATE jobs SET status = 'done' WHERE id = 'j1'")
+    frontier.fail(conn, lease, "boom", host_delay=0)
+    assert row(conn, lease.id)[0] == "cancelled"
+
+
 def test_claim_domain_once(conn, _schema_ready):
     make_job(conn)
     barrier = threading.Barrier(2)

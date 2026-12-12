@@ -6,12 +6,17 @@ in SQL so every worker agrees on it whatever its local clock says.
 
 Stopping is cooperative. `stop_job` takes a job out of `running`, so
 `frontier.lease` hands out nothing more for it. Leases already in flight can
-still finish and be charged, so a job can overshoot its usd budget by at most
-the calls in flight (workers x one judge call), and `usd_spent` is the actual
-spend.
+still finish and be charged for spend, so a job can overshoot its usd budget
+by at most the calls in flight (workers x one judge call), and `usd_spent` is
+the actual spend.
+
+The page budget is an exact cap: every page is reserved with `reserve_page`
+before its request goes out, and a reservation is refused once the job has
+stopped or reached its page budget, so `pages_fetched <= budget_pages` always.
 """
 
 from decimal import Decimal
+from uuid import UUID
 
 import psycopg
 
@@ -24,7 +29,10 @@ _TODAY = "(now() AT TIME ZONE 'utc')::date"
 def charge(
     conn: psycopg.Connection, job_id: str, pages: int = 0, usd: Decimal = Decimal("0")
 ) -> None:
-    """Add fetched pages and spend to the job and to today's global spend.
+    """Add spend (and pages) to the job, and spend to today's global spend.
+
+    Workers never charge pages here; they reserve each page with
+    `reserve_page`, which respects the page budget.
 
     Both increments are atomic in SQL. Like `frontier.commit`, this does not
     commit: the caller runs it in its own transaction, so the job total and
@@ -47,6 +55,31 @@ def charge(
         """,
         (usd,),
     )
+
+
+def reserve_page(
+    conn: psycopg.Connection, job_id: str, frontier_id: int, lease_token: UUID
+) -> tuple[int, int] | None:
+    """Count one page against a running job's page budget, if it has one left.
+
+    Returns (pages_fetched, budget_pages) after the reservation, or None when
+    the job is not running, has no page left, or the lease (frontier_id,
+    lease_token) is no longer current; then no request may be sent.
+    The test and the increment are one statement, so concurrent workers can
+    never take the job past its budget. Like `charge`, this does not commit.
+    """
+    return conn.execute(
+        """
+        UPDATE jobs SET pages_fetched = COALESCE(pages_fetched, 0) + 1
+        WHERE id = %s AND status = 'running' AND COALESCE(pages_fetched, 0) < budget_pages
+          AND EXISTS (
+              SELECT 1 FROM frontier
+              WHERE id = %s AND lease_token = %s AND state = 'leased'
+          )
+        RETURNING pages_fetched, budget_pages
+        """,
+        (job_id, frontier_id, lease_token),
+    ).fetchone()
 
 
 def check(

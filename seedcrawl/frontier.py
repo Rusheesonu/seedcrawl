@@ -221,16 +221,23 @@ def fail(
     """Give a leased URL back after a failed fetch, if this lease is current.
 
     The URL is requeued, or marked failed once it has used all its attempts.
-    A stale token changes nothing. `error` is not stored: the schema has no
+    If its job is no longer running it is cancelled instead, like the job's
+    queued rows, since that job never leases again. A stale token changes
+    nothing. `error` is not stored: the schema has no
     column for it; it is logged at info level.
     """
     logger.info("fetch failed for %s (job %s): %s", lease.url, lease.job_id, error)
     cur = conn.execute(
         """
-        UPDATE frontier
-        SET state = CASE WHEN attempts >= %s THEN 'failed' ELSE 'queued' END,
+        UPDATE frontier f
+        SET state = CASE
+                WHEN j.status <> 'running' THEN 'cancelled'
+                WHEN f.attempts >= %s THEN 'failed'
+                ELSE 'queued'
+            END,
             lease_token = NULL, lease_expires_at = NULL, worker_id = NULL
-        WHERE id = %s AND lease_token = %s AND state = 'leased'
+        FROM jobs j
+        WHERE j.id = f.job_id AND f.id = %s AND f.lease_token = %s AND f.state = 'leased'
         """,
         (MAX_ATTEMPTS, lease.id, lease.token),
     )
