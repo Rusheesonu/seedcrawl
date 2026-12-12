@@ -8,6 +8,7 @@ starts queued jobs.
 """
 
 import asyncio
+import ipaddress
 import json
 import re
 import time
@@ -41,7 +42,7 @@ from seedcrawl.config import (
     Settings,
 )
 from seedcrawl.db import pool as open_pool
-from seedcrawl.jobs import Budget, JobRejected, OpenLimits, TooManyJobs, create_job
+from seedcrawl.jobs import Budget, JobRejected, OpenLimits, OpenSpendReached, TooManyJobs, create_job
 from seedcrawl.pages import AppFiles, ClientConfig, config_response
 from seedcrawl.urls import canonical_url
 
@@ -76,6 +77,8 @@ should not load your server. It reads at most a small number of pages per site.<
 <p>Add this to your robots.txt and it will not fetch anything from your site:</p>
 <pre>User-agent: seedcrawl
 Disallow: /</pre>
+<p>For crawls started without a key I keep the requester's IP address only while the crawl runs, to allow one
+crawl per address.</p>
 <p>Contact: see the project README</p>
 </body>
 </html>
@@ -132,11 +135,34 @@ KeyId = Annotated[int, Depends(current_key_id)]
 
 
 def client_ip(request: Request, trust_proxy_headers: bool) -> str | None:
-    """The caller's address. X-Forwarded-For is read only when a trusted proxy sets it."""
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if trust_proxy_headers and forwarded.strip():
-        return forwarded.split(",")[0].strip()[:64]
-    return request.client.host if request.client else None
+    """The caller's address as a key for per-client limits, or None if it is unknown.
+
+    Behind a trusted proxy that is X-Real-IP (Railway's edge sets it), or else
+    the last X-Forwarded-For hop, the one the proxy appended; earlier hops are
+    whatever the client sent. An IPv6 client is keyed by its /64, which one
+    host can usually move around in freely.
+    """
+    raw = request.client.host if request.client else ""
+    if trust_proxy_headers:
+        forwarded = [hop.strip() for hop in request.headers.get("x-forwarded-for", "").split(",")]
+        raw = request.headers.get("x-real-ip", "").strip() or forwarded[-1] or raw
+    try:
+        address = ipaddress.ip_address(raw)
+    except ValueError:
+        return None
+    if address.version == 6:
+        return str(ipaddress.ip_network(f"{address}/64", strict=False))
+    return str(address)
+
+
+def open_limits_from(settings: Settings) -> OpenLimits:
+    return OpenLimits(
+        total=settings.open_max_running_jobs,
+        pages=settings.open_max_pages,
+        usd=settings.open_max_usd,
+        minutes=settings.open_max_minutes,
+        daily_usd=settings.open_daily_usd_cap,
+    )
 
 
 def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
@@ -183,7 +209,7 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
             return None
         return current_key_id(conn, authorization)
 
-    open_limits = OpenLimits(total=settings.open_max_running_jobs)
+    open_limits = open_limits_from(settings)
 
     @app.post("/v1/discover", status_code=201)
     def discover(
@@ -204,6 +230,8 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
             )
         except TooManyJobs as exc:
             raise HTTPException(429, str(exc)) from exc
+        except OpenSpendReached as exc:
+            raise HTTPException(503, str(exc)) from exc
         except JobRejected as exc:
             raise HTTPException(422, str(exc)) from exc
         return {
@@ -287,7 +315,7 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         )
 
     client_config = ClientConfig(
-        api="", mode="api", open=settings.open_access,
+        api="", mode="api", open_limits=open_limits if settings.open_access else None,
         example_job=settings.example_job, readme=settings.readme_url,
     )
 

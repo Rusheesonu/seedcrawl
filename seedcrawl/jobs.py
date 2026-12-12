@@ -51,10 +51,22 @@ class TooManyJobs(JobRejected):
 
 @dataclass(frozen=True)
 class OpenLimits:
-    """Limits on jobs started without a key: in all, and from any one client address."""
+    """Limits on jobs started without a key: running jobs in all and per client
+    address, each job's budget, and their spend today."""
 
     total: int
+    pages: int
+    usd: Decimal
+    minutes: int
+    daily_usd: Decimal
     per_client: int = 1
+
+    def budget_text(self) -> str:
+        return f"{self.pages} pages, ${self.usd:.2f} and {self.minutes} minutes"
+
+
+class OpenSpendReached(JobRejected):
+    """Keyless jobs have spent today's open budget."""
 
 
 # First key of the transaction lock that makes open requests take turns,
@@ -87,6 +99,7 @@ def create_job(
         if api_key_id is not None:
             _check_running_jobs(conn, api_key_id)
         elif open_limits is not None:
+            _check_open_budget(budget, open_limits)
             _check_open_jobs(conn, client_ip, open_limits)
         conn.execute(
             """
@@ -138,9 +151,24 @@ def _check_running_jobs(conn: psycopg.Connection, api_key_id: int) -> None:
         raise TooManyJobs(f"at most {MAX_RUNNING_JOBS_PER_KEY} jobs may run at once per key")
 
 
+def _check_open_budget(budget: Budget, limits: OpenLimits) -> None:
+    if budget.pages > limits.pages or budget.usd > limits.usd or budget.minutes > limits.minutes:
+        raise JobRejected(f"Crawls without a key are limited to {limits.budget_text()}.")
+
+
 def _check_open_jobs(conn: psycopg.Connection, client_ip: str | None, limits: OpenLimits) -> None:
+    if client_ip is None:
+        raise JobRejected("I can't tell which address this request came from, so I can't start a crawl without a key.")
     # One open request at a time, so two cannot both take the last slot.
     conn.execute("SELECT pg_advisory_xact_lock(%s, 0)", (OPEN_JOBS_LOCK_NAMESPACE,))
+    spent = conn.execute(
+        """
+        SELECT COALESCE(sum(usd_spent), 0) FROM jobs
+        WHERE api_key_id IS NULL AND created_at >= (now() AT TIME ZONE 'utc')::date AT TIME ZONE 'utc'
+        """
+    ).fetchone()[0]
+    if spent >= limits.daily_usd:
+        raise OpenSpendReached("Today's budget for crawls without a key is spent. Try again after 00:00 UTC.")
     total, from_client = conn.execute(
         """
         SELECT count(*), count(*) FILTER (WHERE client_ip = %s)

@@ -13,6 +13,8 @@ from starlette.responses import RedirectResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
+from seedcrawl.jobs import OpenLimits
+
 STATIC_DIR = Path(__file__).with_name("static")
 JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # Small files that change with every deploy: always revalidate them.
@@ -46,15 +48,20 @@ class ClientConfig:
 
     api: str
     mode: str
-    open: bool = False
+    # Set when the API takes keyless requests: their per-crawl budget limits.
+    open_limits: OpenLimits | None = None
     example_job: str = ""
     readme: str = ""
 
     def script(self) -> str:
+        limits = self.open_limits
         values = {
             "SEEDCRAWL_API": self.api,
             "SEEDCRAWL_MODE": self.mode,
-            "SEEDCRAWL_OPEN": self.open,
+            "SEEDCRAWL_OPEN": limits is not None,
+            "SEEDCRAWL_OPEN_LIMITS": limits and {
+                "pages": limits.pages, "usd": f"{limits.usd:.2f}", "minutes": limits.minutes,
+            },
             "SEEDCRAWL_EXAMPLE_JOB": self.example_job,
             "SEEDCRAWL_README": self.readme,
         }

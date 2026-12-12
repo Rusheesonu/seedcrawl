@@ -51,7 +51,7 @@
         <p class="field-error" data-error-for="looking_for" hidden></p>
       </div>
 
-      <p class="open-note" id="open-note" hidden>Open demo: each crawl is capped at the budget below, and total spend is capped per day.</p>
+      <p class="open-note" id="open-note" hidden></p>
 
       <fieldset class="budget">
         <legend>Budget</legend>
@@ -60,19 +60,19 @@
           <div class="field">
             <label for="budget-pages">Pages</label>
             <input id="budget-pages" name="pages" type="number" inputmode="numeric" min="1" max="5000" step="1">
-            <p class="hint">1 to 5,000</p>
+            <p class="hint" id="pages-hint">1 to 5,000</p>
             <p class="field-error" data-error-for="budget.pages" hidden></p>
           </div>
           <div class="field">
             <label for="budget-usd">Model spend in US dollars</label>
             <input id="budget-usd" name="usd" type="number" inputmode="decimal" min="0.01" max="3" step="0.01">
-            <p class="hint">Up to $3.00</p>
+            <p class="hint" id="usd-hint">Up to $3.00</p>
             <p class="field-error" data-error-for="budget.usd" hidden></p>
           </div>
           <div class="field">
             <label for="budget-minutes">Minutes</label>
             <input id="budget-minutes" name="minutes" type="number" inputmode="numeric" min="1" max="30" step="1">
-            <p class="hint">1 to 30</p>
+            <p class="hint" id="minutes-hint">1 to 30</p>
             <p class="field-error" data-error-for="budget.minutes" hidden></p>
           </div>
         </div>

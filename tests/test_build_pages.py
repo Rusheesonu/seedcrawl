@@ -2,7 +2,10 @@
 
 import base64
 import hashlib
+import json
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -47,6 +50,7 @@ def test_build_writes_open_access_and_example_job(tmp_path):
                       "--example-job", "QiW2eO25mbOS2F9RWzeIVw", "--out", str(out)])
     lines = (out / "config.js").read_text().splitlines()
     assert "window.SEEDCRAWL_OPEN = true;" in lines
+    assert 'window.SEEDCRAWL_OPEN_LIMITS = {"pages": 300, "usd": "0.25", "minutes": 10};' in lines
     assert 'window.SEEDCRAWL_EXAMPLE_JOB = "QiW2eO25mbOS2F9RWzeIVw";' in lines
 
 
@@ -82,3 +86,29 @@ def test_build_leaves_a_directory_it_did_not_make(tmp_path):
 def test_build_refuses_a_bad_api_base(tmp_path, api):
     with pytest.raises(SystemExit):
         build_pages.main(["--api", api, "--out", str(tmp_path / "site")])
+
+
+def redirect_target(path: str) -> str | None:
+    """Run the 404 page's script in node against a fake location; return where it sends the browser."""
+    script = re.search(r"<script>(.*?)</script>", build_pages.not_found_page(), re.S).group(1)
+    harness = (
+        "const replaced = [];"
+        f"const window = {{ location: {{ origin: 'https://me.github.io', pathname: {json.dumps(path)},"
+        " replace: (url) => replaced.push(url) } };"
+        + script
+        + "console.log(JSON.stringify(replaced[0] || null));"
+    )
+    out = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.parametrize("path, target", [
+    ("/seedcrawl/jobs/abc", "https://me.github.io/seedcrawl/?job=abc"),
+    ("/jobs/abc/", "https://me.github.io/?job=abc"),
+    ("//evil.example/jobs/abc", "https://me.github.io/evil.example/?job=abc"),
+    ("///evil.example/jobs/abc", "https://me.github.io/evil.example/?job=abc"),
+    ("/seedcrawl/other", None),
+])
+def test_404_page_redirects_job_paths_on_this_origin_only(path, target):
+    assert redirect_target(path) == target

@@ -49,7 +49,13 @@ class Settings(BaseSettings):
     # limits; the daily spend cap still applies to every job.
     open_access: bool = False
     open_max_running_jobs: int = 2
-    # Read the client address from X-Forwarded-For. Only behind a proxy that sets it.
+    open_max_pages: int = 300
+    open_max_usd: Decimal = Decimal("0.25")
+    open_max_minutes: int = 10
+    # Spend of keyless jobs created today (UTC); DAILY_USD_CAP covers everything.
+    open_daily_usd_cap: Decimal = Decimal("2.00")
+    # Read the client address from X-Real-IP, or else the last X-Forwarded-For
+    # hop. Only behind exactly one proxy that sets them.
     trust_proxy_headers: bool = False
 
     # Shown on the start page when set: a finished job to look at, and the

@@ -9,6 +9,8 @@
   // GitHub Pages it is ?job={id} next to index.html.
   const PAGES = window.SEEDCRAWL_MODE === "pages";
   const OPEN = window.SEEDCRAWL_OPEN === true;
+  // Keyless crawls have smaller budgets; the API enforces them, the form shows them.
+  const OPEN_LIMITS = OPEN ? openLimits(window.SEEDCRAWL_OPEN_LIMITS) : null;
   const EXAMPLE_JOB = String(window.SEEDCRAWL_EXAMPLE_JOB || "");
   const JOB_ID = /^[A-Za-z0-9_-]{1,64}$/;
   const KEY_STORAGE = "seedcrawl.apiKey";
@@ -160,6 +162,7 @@
       : "Your key stays in this browser tab and is only sent to this API, in the Authorization header.";
     $("key-field").hidden = OPEN;
     $("open-note").hidden = !OPEN;
+    if (OPEN_LIMITS) applyOpenLimits(OPEN_LIMITS);
     if (JOB_ID.test(EXAMPLE_JOB)) {
       $("example-job-link").setAttribute("href", watchHref(EXAMPLE_JOB));
       $("example-job").hidden = false;
@@ -177,11 +180,32 @@
   }
 
   function fillExample() {
+    const limits = OPEN_LIMITS || { pages: Infinity, usd: Infinity, minutes: Infinity };
     $("seeds").value = EXAMPLE.seeds.join("\n");
     $("looking-for").value = EXAMPLE.lookingFor;
-    $("budget-pages").value = EXAMPLE.pages;
-    $("budget-usd").value = EXAMPLE.usd;
-    $("budget-minutes").value = EXAMPLE.minutes;
+    $("budget-pages").value = Math.min(EXAMPLE.pages, limits.pages);
+    $("budget-usd").value = Math.min(Number(EXAMPLE.usd), limits.usd).toFixed(2);
+    $("budget-minutes").value = Math.min(EXAMPLE.minutes, limits.minutes);
+  }
+
+  function openLimits(raw) {
+    const limits = raw || {};
+    const pages = Number(limits.pages);
+    const usd = Number(limits.usd);
+    const minutes = Number(limits.minutes);
+    return [pages, usd, minutes].every((n) => Number.isFinite(n) && n > 0) ? { pages, usd, minutes } : null;
+  }
+
+  function applyOpenLimits(limits) {
+    const usd = "$" + limits.usd.toFixed(2);
+    $("open-note").textContent = "Open demo: crawls without a key are limited to " + fmt(limits.pages) +
+      " pages, " + usd + " and " + limits.minutes + " minutes each.";
+    $("budget-pages").max = limits.pages;
+    $("budget-usd").max = limits.usd;
+    $("budget-minutes").max = limits.minutes;
+    $("pages-hint").textContent = "1 to " + fmt(limits.pages);
+    $("usd-hint").textContent = "Up to " + usd;
+    $("minutes-hint").textContent = "1 to " + limits.minutes;
   }
 
   function clearErrors() {

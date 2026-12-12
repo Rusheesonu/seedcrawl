@@ -19,6 +19,7 @@ BODY = {
     "looking_for": "independent coffee roasters",
     "budget": {"pages": 100, "usd": "0.50", "minutes": 5},
 }
+OPEN_BODY = {**BODY, "budget": {"pages": 100, "usd": "0.20", "minutes": 5}}
 
 
 class ExpandingCaller:
@@ -237,7 +238,7 @@ async def open_client_for(settings, pool):
 
 async def test_open_access_accepts_requests_without_a_key(open_client_for, conn):
     client = await open_client_for()
-    response = await client.post("/v1/discover", json=BODY)
+    response = await client.post("/v1/discover", json=OPEN_BODY)
     assert response.status_code == 201
     key_id = conn.execute("SELECT api_key_id FROM jobs WHERE id = %s", (response.json()["job_id"],)).fetchone()[0]
     assert key_id is None
@@ -245,18 +246,18 @@ async def test_open_access_accepts_requests_without_a_key(open_client_for, conn)
 
 async def test_open_access_still_takes_a_key_and_refuses_a_bad_one(open_client_for, key):
     client = await open_client_for()
-    assert (await client.post("/v1/discover", json=BODY, headers=auth(key))).status_code == 201
-    assert (await client.post("/v1/discover", json=BODY, headers={"Authorization": "Bearer sc_nope"})).status_code == 401
+    assert (await client.post("/v1/discover", json=OPEN_BODY, headers=auth(key))).status_code == 201
+    assert (await client.post("/v1/discover", json=OPEN_BODY, headers={"Authorization": "Bearer sc_nope"})).status_code == 401
 
 
 async def test_closed_access_needs_a_key(client):
-    assert (await client.post("/v1/discover", json=BODY)).status_code == 401
+    assert (await client.post("/v1/discover", json=OPEN_BODY)).status_code == 401
 
 
 async def test_open_access_allows_one_active_job_per_client(open_client_for):
     client = await open_client_for()
-    assert (await client.post("/v1/discover", json=BODY)).status_code == 201
-    second = await client.post("/v1/discover", json=BODY)
+    assert (await client.post("/v1/discover", json=OPEN_BODY)).status_code == 201
+    second = await client.post("/v1/discover", json=OPEN_BODY)
     assert second.status_code == 429
     assert second.json()["error"]["code"] == "too_many_jobs"
 
@@ -264,37 +265,102 @@ async def test_open_access_allows_one_active_job_per_client(open_client_for):
 async def test_open_access_caps_active_jobs_in_total(open_client_for):
     for ip in ("10.0.0.1", "10.0.0.2"):
         client = await open_client_for(client_ip=ip)
-        assert (await client.post("/v1/discover", json=BODY)).status_code == 201
-    third = await (await open_client_for(client_ip="10.0.0.3")).post("/v1/discover", json=BODY)
+        assert (await client.post("/v1/discover", json=OPEN_BODY)).status_code == 201
+    third = await (await open_client_for(client_ip="10.0.0.3")).post("/v1/discover", json=OPEN_BODY)
     assert third.status_code == 429
     assert third.json()["error"]["message"] == "Two open crawls are already running. Try again in a few minutes."
 
 
 async def test_a_finished_open_job_frees_its_slot(open_client_for, conn):
     client = await open_client_for()
-    job_id = (await client.post("/v1/discover", json=BODY)).json()["job_id"]
+    job_id = (await client.post("/v1/discover", json=OPEN_BODY)).json()["job_id"]
     conn.execute("UPDATE jobs SET status = 'done' WHERE id = %s", (job_id,))
-    assert (await client.post("/v1/discover", json=BODY)).status_code == 201
+    assert (await client.post("/v1/discover", json=OPEN_BODY)).status_code == 201
 
 
 async def test_forwarded_for_is_ignored_unless_trusted(open_client_for):
     untrusted = await open_client_for()
-    assert (await untrusted.post("/v1/discover", json=BODY, headers={"X-Forwarded-For": "1.1.1.1"})).status_code == 201
-    response = await untrusted.post("/v1/discover", json=BODY, headers={"X-Forwarded-For": "2.2.2.2"})
+    assert (await untrusted.post("/v1/discover", json=OPEN_BODY, headers={"X-Forwarded-For": "1.1.1.1"})).status_code == 201
+    response = await untrusted.post("/v1/discover", json=OPEN_BODY, headers={"X-Forwarded-For": "2.2.2.2"})
     assert response.status_code == 429
 
 
-async def test_forwarded_for_first_hop_is_the_client_when_trusted(open_client_for):
+async def post_from(client, headers):
+    return (await client.post("/v1/discover", json=OPEN_BODY, headers=headers)).status_code
+
+
+async def test_trusted_forwarded_for_uses_the_hop_our_proxy_appended(open_client_for):
     proxied = await open_client_for(trust_proxy_headers=True, client_ip="10.9.9.9")
-    first = await proxied.post("/v1/discover", json=BODY, headers={"X-Forwarded-For": "1.1.1.1, 10.9.9.9"})
-    second = await proxied.post("/v1/discover", json=BODY, headers={"X-Forwarded-For": "2.2.2.2"})
-    again = await proxied.post("/v1/discover", json=BODY, headers={"X-Forwarded-For": "1.1.1.1"})
-    assert (first.status_code, second.status_code, again.status_code) == (201, 201, 429)
+    assert await post_from(proxied, {"X-Forwarded-For": "6.6.6.6, 1.1.1.1"}) == 201
+    # A forged leftmost hop does not make the same client look new.
+    assert await post_from(proxied, {"X-Forwarded-For": "7.7.7.7, 1.1.1.1"}) == 429
+    assert await post_from(proxied, {"X-Forwarded-For": "1.1.1.1, 2.2.2.2"}) == 201
+
+
+async def test_trusted_x_real_ip_wins_over_forwarded_for(open_client_for):
+    proxied = await open_client_for(trust_proxy_headers=True, client_ip="10.9.9.9")
+    assert await post_from(proxied, {"X-Real-IP": "1.1.1.1", "X-Forwarded-For": "2.2.2.2"}) == 201
+    assert await post_from(proxied, {"X-Real-IP": "1.1.1.1", "X-Forwarded-For": "3.3.3.3"}) == 429
+
+
+async def test_ipv6_clients_are_one_client_per_64(open_client_for):
+    proxied = await open_client_for(trust_proxy_headers=True)
+    assert await post_from(proxied, {"X-Real-IP": "2001:db8:1:2::1"}) == 201
+    assert await post_from(proxied, {"X-Real-IP": "2001:db8:1:2:ffff::9"}) == 429
+    assert await post_from(proxied, {"X-Real-IP": "2001:db8:1:3::1"}) == 201
+
+
+async def test_open_job_is_refused_when_the_client_address_is_unknown(open_client_for, conn):
+    proxied = await open_client_for(trust_proxy_headers=True)
+    response = await proxied.post("/v1/discover", json=OPEN_BODY, headers={"X-Real-IP": "not an address"})
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+    assert conn.execute("SELECT count(*) FROM jobs").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("budget", [
+    {"pages": 301, "usd": "0.20", "minutes": 5},
+    {"pages": 100, "usd": "0.26", "minutes": 5},
+    {"pages": 100, "usd": "0.20", "minutes": 11},
+])
+async def test_open_jobs_have_smaller_budgets(open_client_for, budget):
+    response = await (await open_client_for()).post("/v1/discover", json={**OPEN_BODY, "budget": budget})
+    assert response.status_code == 422
+    assert response.json()["error"]["message"] == (
+        "Crawls without a key are limited to 300 pages, $0.25 and 10 minutes."
+    )
+
+
+async def test_open_budget_limits_do_not_apply_to_keys(open_client_for, key):
+    response = await (await open_client_for()).post("/v1/discover", json=BODY, headers=auth(key))
+    assert response.status_code == 201
+
+
+async def test_open_jobs_have_their_own_daily_cap(open_client_for, conn, key):
+    keyed = make_job(conn, key)
+    conn.execute("UPDATE jobs SET usd_spent = 5 WHERE id = %s", (keyed,))
+    client = await open_client_for(client_ip="10.0.0.1")
+    first = (await client.post("/v1/discover", json=OPEN_BODY)).json()["job_id"]
+    conn.execute("UPDATE jobs SET usd_spent = 2.00, status = 'done' WHERE id = %s", (first,))
+    response = await (await open_client_for(client_ip="10.0.0.2")).post("/v1/discover", json=OPEN_BODY)
+    assert response.status_code == 503
+    assert response.json()["error"]["message"] == (
+        "Today's budget for crawls without a key is spent. Try again after 00:00 UTC."
+    )
+
+
+async def test_finishing_an_open_job_forgets_its_address(open_client_for, conn):
+    from seedcrawl.budget import stop_job
+
+    job_id = (await (await open_client_for()).post("/v1/discover", json=OPEN_BODY)).json()["job_id"]
+    assert conn.execute("SELECT client_ip FROM jobs WHERE id = %s", (job_id,)).fetchone()[0] == "10.0.0.1"
+    stop_job(conn, job_id, "done", "budget_pages")
+    assert conn.execute("SELECT client_ip FROM jobs WHERE id = %s", (job_id,)).fetchone()[0] is None
 
 
 async def test_open_access_respects_the_daily_cap(open_client_for, conn):
     conn.execute("INSERT INTO spend_daily (day, usd) VALUES ((now() AT TIME ZONE 'utc')::date, 10)")
-    response = await (await open_client_for()).post("/v1/discover", json=BODY)
+    response = await (await open_client_for()).post("/v1/discover", json=OPEN_BODY)
     assert response.status_code == 503
 
 
@@ -522,6 +588,7 @@ async def test_about_page(client):
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
     assert "robots.txt" in response.text and "seedcrawl" in response.text
+    assert "keep the requester's IP address only while the crawl runs" in response.text
     assert chr(0x2014) not in response.text
 
 

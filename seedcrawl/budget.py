@@ -91,7 +91,7 @@ def stop_job(
         row = conn.execute(
             """
             UPDATE jobs
-            SET status = %s, stop_reason = %s, finished_at = now()
+            SET status = %s, stop_reason = %s, finished_at = now(), client_ip = NULL
             WHERE id = %s AND status IN ('queued', 'running')
             RETURNING pages_fetched, usd_spent
             """,

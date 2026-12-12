@@ -16,16 +16,23 @@ import shutil
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from seedcrawl.api import open_limits_from
+from seedcrawl.config import Settings
 from seedcrawl.pages import JOB_ID, STATIC_DIR, ClientConfig, page_csp
 
 MARKER = ".nojekyll"
 API_BASE = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
 CHARSET_META = '<meta charset="utf-8">'
 
+# Only ever redirects within this origin: leading slashes are collapsed so a
+# path like //evil.example/jobs/x cannot become a protocol-relative URL.
 NOT_FOUND_SCRIPT = """
 (function () {
   var match = window.location.pathname.match(new RegExp("^(.*)/jobs/([A-Za-z0-9_-]+)/?$"));
-  if (match) window.location.replace(match[1] + "/?job=" + match[2]);
+  if (!match) return;
+  var prefix = match[1].replace(new RegExp("^/+"), "");
+  var target = new URL("/" + prefix + (prefix ? "/" : "") + "?job=" + match[2], window.location.origin);
+  if (target.origin === window.location.origin) window.location.replace(target.href);
 })();
 """
 
@@ -93,12 +100,16 @@ def build(config: ClientConfig, out: Path) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--api", required=True, type=api_base, help="the hosted API's base URL")
-    parser.add_argument("--open", action="store_true", help="the API runs with OPEN_ACCESS: hide the key field")
+    parser.add_argument(
+        "--open", action="store_true",
+        help="the API runs with OPEN_ACCESS: hide the key field and show the OPEN_MAX_* limits from the environment",
+    )
     parser.add_argument("--example-job", type=job_id, help="a finished job the start page links to")
     parser.add_argument("--readme", type=readme_url, help="https URL of the README the footer links to")
     parser.add_argument("--out", type=Path, default=Path("site"), help="output directory (default: site)")
     args = parser.parse_args(argv)
-    config = ClientConfig(api=args.api, mode="pages", open=args.open,
+    open_limits = open_limits_from(Settings(_env_file=None)) if args.open else None
+    config = ClientConfig(api=args.api, mode="pages", open_limits=open_limits,
                           example_job=args.example_job or "", readme=args.readme or "")
     build(config, args.out)
     print(f"built {args.out} for {args.api}")
