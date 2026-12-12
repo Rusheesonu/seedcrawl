@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 from seedcrawl.extract import external_links, near_duplicate, peer_pages, simhash
@@ -96,3 +97,56 @@ def test_unrelated_pages_are_not_near_duplicates():
     cafe = simhash(extract_text(fixture("cafe_menu.html")))
     parked = simhash(extract_text(fixture("parked_domain.html")))
     assert not near_duplicate(cafe, parked)
+
+
+def test_image_only_link_uses_alt_text():
+    html = '<li><a href="https://logo-nz.com/"><img src="l.png" alt="Logo Cafe"></a></li>'
+    (link,) = external_links(html, HOME_URL)
+    assert link.anchor == "Logo Cafe"
+
+
+def test_anchor_falls_back_to_aria_label_then_title():
+    html = (
+        '<a href="https://aria-nz.com/" aria-label="Aria Cafe"></a>'
+        '<a href="https://title-nz.com/" title="Title Cafe"></a>'
+    )
+    assert [link.anchor for link in external_links(html, HOME_URL)] == ["Aria Cafe", "Title Cafe"]
+
+
+def test_link_without_any_anchor_text_is_kept_with_context():
+    html = '<li>Visit our friends at the corner <a href="https://blank-nz.com/"><img src="l.png"></a></li>'
+    (link,) = external_links(html, HOME_URL)
+    assert link.anchor == ""
+    assert "friends" in link.context
+
+
+def test_empty_anchor_with_bigger_context_does_not_drop_domain():
+    html = (
+        '<li>' + "long text " * 10 + '<a href="https://b-nz.com/"><img src="x.png"></a></li>'
+        '<li><a href="https://b-nz.com/q">B</a></li>'
+    )
+    (link,) = external_links(html, HOME_URL)
+    assert link.domain == "b-nz.com"
+
+
+def test_base_href_is_honoured():
+    html = '<base href="https://emberlanecoffee-nz.com/shop/"><a href="links">Our links</a>'
+    assert peer_pages(html, HOME_URL) == ["https://emberlanecoffee-nz.com/shop/links"]
+
+
+def test_non_http_base_href_is_ignored():
+    html = '<base href="javascript:void(0)"><a href="/links">Our links</a>'
+    assert peer_pages(html, HOME_URL) == ["https://emberlanecoffee-nz.com/links"]
+
+
+def test_peer_keywords_match_whole_words_only():
+    html = '<a href="/blinks">Blinks</a><a href="/our-links">Out</a><a href="/linkshare">x</a>'
+    assert peer_pages(html, HOME_URL) == ["https://emberlanecoffee-nz.com/our-links"]
+
+
+def test_many_links_in_one_block_extract_quickly():
+    anchors = "".join(f'<a href="https://site{i}-nz.com/">Site {i}</a> ' for i in range(5000))
+    start = time.monotonic()
+    links = external_links(f"<div>{anchors}</div>", HOME_URL)
+    assert len(links) == 5000
+    assert time.monotonic() - start < 2

@@ -9,8 +9,8 @@ from seedcrawl.urls import canonical_url, is_blocked_domain, registrable_domain
 CONTEXT_CHARS = 200
 BLOCK_TAGS = {"li", "p", "td", "div"}
 PEER_KEYWORDS = re.compile(
-    r"links|partners|friends|stockists|retailers|members|directory|resources"
-    r"|wholesale|where-to-buy|lineup|artists|community",
+    r"(?<![a-z0-9])(?:links|partners|friends|stockists|retailers|members|directory|resources"
+    r"|wholesale|where-to-buy|lineup|artists|community)(?![a-z0-9])",
     re.IGNORECASE,
 )
 PATH_WEIGHT = 2
@@ -31,16 +31,17 @@ def external_links(html: str, page_url: str) -> list[OutLink]:
     """Links to other registrable domains, one per domain with the longest anchor plus context."""
     own_domain = registrable_domain(page_url)
     best: dict[str, OutLink] = {}
+    block_texts: dict[LexborNode, str] = {}
     for node, url in _resolved_anchors(html, page_url):
         domain = registrable_domain(url)
         if domain is None or domain == own_domain or is_blocked_domain(domain):
             continue
         anchor = _anchor_text(node)
-        link = OutLink(url, domain, anchor, _context(node, anchor))
+        link = OutLink(url, domain, anchor, _context(node, anchor, block_texts))
         current = best.get(domain)
         if current is None or _evidence_size(link) > _evidence_size(current):
             best[domain] = link
-    return [link for link in best.values() if link.anchor]
+    return list(best.values())
 
 
 def peer_pages(html: str, page_url: str, limit: int = 4) -> list[str]:
@@ -79,8 +80,13 @@ def near_duplicate(a: int, b: int) -> bool:
 
 
 def _resolved_anchors(html: str, page_url: str):
-    for node in LexborHTMLParser(html).css("a[href]"):
-        url = canonical_url(node.attributes.get("href") or "", base=page_url)
+    tree = LexborHTMLParser(html)
+    base = page_url
+    base_node = tree.css_first("base[href]")
+    if base_node is not None:
+        base = canonical_url(base_node.attributes["href"] or "", base=page_url) or page_url
+    for node in tree.css("a[href]"):
+        url = canonical_url(node.attributes.get("href") or "", base=base)
         if url is not None:
             yield node, url
 
@@ -95,21 +101,30 @@ def _collapse(text: str) -> str:
 
 def _anchor_text(node: LexborNode) -> str:
     attributes = node.attributes
-    return _collapse(node.text(separator=" ")) or _collapse(
-        attributes.get("aria-label") or attributes.get("title") or ""
-    )
+    fallbacks = [attributes.get("aria-label"), attributes.get("title")]
+    fallbacks += [image.attributes.get("alt") for image in node.css("img")]
+    for candidate in [node.text(separator=" "), *fallbacks]:
+        text = _collapse(candidate or "")
+        if text:
+            return text
+    return ""
 
 
 def _evidence_size(link: OutLink) -> int:
     return len(link.anchor) + len(link.context)
 
 
-def _context(node: LexborNode, anchor: str) -> str:
+def _context(node: LexborNode, anchor: str, block_texts: dict[LexborNode, str]) -> str:
     """Text of the nearest li, p, td or div ancestor, cut to 200 chars centred on the anchor."""
     block = node.parent
     while block is not None and block.tag not in BLOCK_TAGS:
         block = block.parent
-    text = _collapse(block.text(separator=" ")) if block is not None else anchor
+    if block is None:
+        text = anchor
+    else:
+        if block not in block_texts:
+            block_texts[block] = _collapse(block.text(separator=" "))
+        text = block_texts[block]
     if len(text) <= CONTEXT_CHARS:
         return text
     centre = max(text.find(anchor), 0) + len(anchor) // 2
