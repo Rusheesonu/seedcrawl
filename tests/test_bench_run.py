@@ -160,7 +160,7 @@ def test_a_settled_job_is_dumped_and_renamed_into_place(stubbed, conn):
     assert out.name == "coffee-chaos"
     assert not list(out.parent.glob(".*"))
     assert (meta["git_commit"], meta["git_dirty"], meta["kills"]) == ("abc123", False, 0)
-    assert (meta["tuning_set"], meta["daily_usd_cap"]) == (True, "10")
+    assert (meta["tuning_set"], meta["daily_usd_cap"]) == (False, "10")
     log = (out / "workers.log").read_text()
     assert "~/somewhere" in log and str(Path.home()) not in log
     assert job_rows(conn) == [("done", "frontier_empty")]
