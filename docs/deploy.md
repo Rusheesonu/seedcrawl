@@ -35,12 +35,16 @@ variables. Hosts that prefer separate processes can use the `Procfile`
    ```
    railway variables \
      --set 'DATABASE_URL=${{Postgres.DATABASE_URL}}' \
-     --set 'ANTHROPIC_API_KEY=<your key>' \
      --set 'DAILY_USD_CAP=<usd per day>' \
      --set 'PUBLIC_BASE_URL=https://<your-app>.up.railway.app' \
      --set 'WATCH_BASE_URL=<where the watch page is hosted, optional>' \
      --set 'CORS_ORIGINS=<comma separated origins that call the API>'
    ```
+
+   Set `ANTHROPIC_API_KEY` in the dashboard (the service's Variables tab), so
+   it stays out of your shell history. The container exits with status 2 and a
+   clear message in the logs if it or `DATABASE_URL` is missing, so a missing
+   variable shows up as a failed deploy.
 
    Generate the public domain first (`railway domain`) so you know
    `PUBLIC_BASE_URL`. The user agent the crawler sends is built from it.
@@ -52,14 +56,20 @@ variables. Hosts that prefer separate processes can use the `Procfile`
    ```
 
 6. Create API keys. The key is printed once, so copy it when it appears.
+   `railway run` would run on your machine, where the private database host
+   does not resolve, so open a shell inside the app service instead.
 
    ```
-   railway run python -m seedcrawl.keys create --name <name>
+   railway ssh
+   python -m seedcrawl.keys create --name <name>
    ```
 
-   `railway run` executes on your machine, so it needs the database's public
-   URL. If it cannot connect, run it inside the container instead with
-   `railway ssh` and the same command.
+   Or run it locally against the database's public URL (copy
+   `DATABASE_PUBLIC_URL` from the Postgres service's Variables tab):
+
+   ```
+   DATABASE_URL=<DATABASE_PUBLIC_URL> uv run python -m seedcrawl.keys create --name <name>
+   ```
 
 7. Check it.
 
@@ -68,6 +78,14 @@ variables. Hosts that prefer separate processes can use the `Procfile`
    ```
 
    It returns `{"ok":true}` with status 200 when the API can reach Postgres.
+
+## Restarts and deploys
+
+On a deploy or restart Railway sends SIGTERM and waits before SIGKILL. The
+workers need up to about 45 seconds to finish and hand back their leases, so
+I set `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=45` on the app service. If a
+container is killed anyway, the leases it held are reaped and retried by the
+janitor, so no work is lost.
 
 ## Logs
 

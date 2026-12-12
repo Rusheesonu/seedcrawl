@@ -7,8 +7,8 @@
 .superpowers/
 .claude/
 .pytest_cache/
-__pycache__/
-*.egg-info/
+**/__pycache__/
+**/*.egg-info/
 dist/
 docs/
 bench/results/

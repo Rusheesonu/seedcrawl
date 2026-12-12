@@ -7,6 +7,8 @@ the worker supervisor (seedcrawl/worker.py) as child processes. SIGTERM and
 SIGINT are forwarded to both. If either child exits on its own, the other is
 stopped and this process exits non-zero so the host restarts the container.
 
+Exits with status 2 before starting anything if ANTHROPIC_API_KEY or DATABASE_URL is missing.
+
 Environment: PORT (default 8000), WORKERS (default 2), CONCURRENCY (default 4).
 """
 
@@ -21,6 +23,7 @@ from typing import Protocol
 
 from seedcrawl import db
 from seedcrawl.config import Settings
+from seedcrawl.worker import SHUTDOWN_GRACE_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +31,8 @@ DEFAULT_PORT = 8000
 DEFAULT_WORKERS = 2
 DEFAULT_CONCURRENCY = 4
 POLL_SECONDS = 0.5
-STOP_GRACE_SECONDS = 35.0
+# The worker supervisor needs up to its own grace period to drain; leave it a margin.
+STOP_GRACE_SECONDS = SHUTDOWN_GRACE_SECONDS + 15.0
 
 
 class Child(Protocol):
@@ -104,12 +108,31 @@ def _stop_all(children: Mapping[str, Child], sleep, clock, grace: float) -> None
             child.kill()
 
 
+def check_settings(settings: Settings) -> None:
+    missing = []
+    if settings.anthropic_api_key is None:
+        missing.append("ANTHROPIC_API_KEY")
+    if not os.environ.get("DATABASE_URL"):
+        missing.append("DATABASE_URL")
+    if missing:
+        print(f"missing required environment: {', '.join(missing)}", file=sys.stderr)
+        raise SystemExit(2)
+
+
+def start_all(commands: Mapping[str, list[str]]) -> dict[str, subprocess.Popen]:
+    children: dict[str, subprocess.Popen] = {}
+    try:
+        for name, command in commands.items():
+            children[name] = subprocess.Popen(command)
+    except Exception:
+        for child in children.values():
+            child.terminate()
+        raise
+    return children
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    commands = build_commands(os.environ)
-    with db.connect(Settings().database_url) as conn:
-        db.apply_schema(conn)
-
     stop = [False]
 
     def request_stop(signum, frame):
@@ -117,8 +140,15 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
-    children = {name: subprocess.Popen(command) for name, command in commands.items()}
-    sys.exit(watch(children, stop))
+
+    settings = Settings()
+    check_settings(settings)
+    commands = build_commands(os.environ)
+    with db.connect(settings.database_url) as conn:
+        db.apply_schema(conn)
+    if stop[0]:
+        sys.exit(0)
+    sys.exit(watch(start_all(commands), stop))
 
 
 if __name__ == "__main__":

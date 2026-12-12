@@ -1,6 +1,7 @@
 import pytest
 
 from seedcrawl import serve
+from seedcrawl.config import Settings
 
 
 class FakeChild:
@@ -84,3 +85,27 @@ def test_a_child_that_ignores_terminate_is_killed_after_the_grace_period():
     api, worker = FakeChild(ignores_terminate=True), FakeChild()
     assert run_watch({"api": api, "worker": worker}, [True]) == 0
     assert api.killed and not worker.killed
+
+
+def test_missing_required_settings_exit_with_status_2(monkeypatch, capsys):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(SystemExit) as exc:
+        serve.check_settings(Settings(anthropic_api_key=None, _env_file=None))
+    assert exc.value.code == 2
+    assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
+
+
+def test_a_failed_second_start_terminates_the_first(monkeypatch):
+    started = []
+
+    class Started(FakeChild):
+        def __init__(self, command):
+            super().__init__()
+            if len(started) == 1:
+                raise OSError("no such file")
+            started.append(self)
+
+    monkeypatch.setattr(serve.subprocess, "Popen", Started)
+    with pytest.raises(OSError):
+        serve.start_all({"api": ["a"], "worker": ["b"]})
+    assert started[0].terminated
