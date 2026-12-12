@@ -1,0 +1,15 @@
+# Held-out tuning vertical for frontier priority. Never a reported benchmark.
+tuning_set: true
+looking_for: Websites of open-source scientific software projects, such as libraries and tools for research computing, data analysis or simulation.
+seeds:
+  # Fiscal sponsor listing of affiliated projects: each links to its own site.
+  - https://numfocus.org/sponsored-projects/affiliated-projects
+  # Awesome list of scientific computing software, links to project sites.
+  - https://github.com/nschloe/awesome-scientific-computing
+  # Astronomy packages affiliated with Astropy, each linking out.
+  - https://www.astropy.org/affiliated/
+  # OpenAstronomy member projects.
+  - https://openastronomy.org/members/
+  # Awesome list of cheminformatics software, linking to project sites.
+  - https://github.com/hsiaoyi0504/awesome-cheminformatics
+known: []
