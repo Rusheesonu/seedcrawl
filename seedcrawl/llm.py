@@ -64,6 +64,8 @@ class Client:
             response = await self._sdk.messages.create(
                 model=JUDGE_MODEL,
                 max_tokens=max_tokens,
+                # The system prefix is below the model's minimum cacheable length, so this is a
+                # no-op today. It stays so a longer prompt caches without a code change.
                 system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
                 tools=[tool],
                 tool_choice={"type": "tool", "name": tool["name"]},
