@@ -104,3 +104,14 @@ def priority(
         + W_INLINK * inlink_score(inlinks_relevant)
         - W_HOPS * (hops / max_hops)
     )
+
+
+def expand_priority(peer_score: float, queued: int, is_list: bool) -> float:
+    """Score of one more extra page of a domain that already has `queued` URLs.
+
+    Each further page of a known site is less likely to lead anywhere new, so
+    the score is divided by the page's position among its domain's URLs (the
+    home page is the first). A list domain keeps the full score: its extra
+    pages are where new domains are.
+    """
+    return peer_score if is_list else peer_score / (1 + queued)

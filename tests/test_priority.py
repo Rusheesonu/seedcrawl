@@ -1,11 +1,21 @@
 import math
+from uuid import uuid4
 
 import pytest
 
 from seedcrawl import frontier
 from seedcrawl.config import W_INLINK
 from seedcrawl.llm import ToolResult
-from seedcrawl.priority import TermExpansion, TermExpansionError, expand_terms, priority, text_match
+from seedcrawl.crawl import PEER_PAGE_MATCH, Source, _enqueue_peers
+from seedcrawl.frontier import Lease
+from seedcrawl.priority import (
+    TermExpansion,
+    TermExpansionError,
+    expand_priority,
+    expand_terms,
+    priority,
+    text_match,
+)
 from tests.test_frontier import make_job
 
 
@@ -137,3 +147,46 @@ async def test_expand_terms_failure_carries_the_cost_of_the_call():
     with pytest.raises(TermExpansionError) as failure:
         await expand_terms("x", caller)
     assert failure.value.usd == 0.0007
+
+
+def test_expand_priority_divides_by_the_page_position_in_its_domain():
+    # The home page is the domain's first URL, so its first extra page is the second.
+    assert [expand_priority(0.6, queued, is_list=False) for queued in (1, 2, 3)] == pytest.approx([0.3, 0.2, 0.15])
+
+
+def test_expand_priority_of_a_list_domain_is_not_reduced():
+    assert [expand_priority(0.6, queued, is_list=True) for queued in (1, 2, 10)] == [0.6, 0.6, 0.6]
+
+
+def _peer_job(conn, mode):
+    make_job(conn, mode=mode)
+    frontier.claim_domain(conn, "j1", "a.com", 1, None, None, 0.5)
+    frontier.enqueue(conn, "j1", "https://a.com/", "a.com", "home", 0.5)
+    lease = Lease(1, "j1", "https://a.com/", "a.com", "home", uuid4())
+    peers = [f"https://a.com/partners/{i}" for i in range(3)]
+    return lease, peers
+
+
+def _expand_priorities(conn):
+    rows = conn.execute("SELECT priority FROM frontier WHERE kind = 'expand' ORDER BY seq").fetchall()
+    return [row[0] for row in rows]
+
+
+@pytest.mark.parametrize("is_list", [False, True])
+def test_queued_extra_pages_are_scored_by_position_unless_a_list(conn, is_list):
+    lease, peers = _peer_job(conn, "priority")
+    source = Source("x", [], "relevant", 0.8, is_list, 1)
+
+    _enqueue_peers(conn, lease, source, peers)
+
+    full = priority(PEER_PAGE_MATCH, 0.8, 0, 1)
+    expected = [full] * 3 if is_list else [full / 2, full / 3, full / 4]
+    assert _expand_priorities(conn) == pytest.approx(expected)
+
+
+def test_fifo_extra_pages_still_store_zero(conn):
+    lease, peers = _peer_job(conn, "fifo")
+
+    _enqueue_peers(conn, lease, Source("x", [], "relevant", 0.8, False, 1), peers)
+
+    assert _expand_priorities(conn) == [0, 0, 0]

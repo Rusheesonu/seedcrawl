@@ -42,7 +42,7 @@ from seedcrawl.frontier import Lease
 from seedcrawl.judge import MIN_READABLE_CHARS, Verdict, judge, rule_verdict
 from seedcrawl.llm import ToolCaller
 from seedcrawl.netguard import DnsFailure, UnsafeHost, check_host
-from seedcrawl.priority import priority, text_match
+from seedcrawl.priority import expand_priority, priority, text_match
 
 logger = logging.getLogger(__name__)
 
@@ -468,6 +468,9 @@ def _count_relevant_inlink(conn: psycopg.Connection, job_id: str, src: str, dst:
 def _enqueue_peers(conn: psycopg.Connection, lease: Lease, source: Source, peers: list[str]) -> None:
     """Queue the domain's list-like pages, up to the per-domain page cap.
 
+    Each page is scored by `expand_priority`, so a known site's later pages
+    rank below fresh candidate domains unless the site is a list.
+
     Leases of one domain never overlap (the frontier holds the host), so this
     count cannot race with another enqueue for the same domain.
     """
@@ -475,8 +478,11 @@ def _enqueue_peers(conn: psycopg.Connection, lease: Lease, source: Source, peers
         "SELECT count(*) FROM frontier WHERE job_id = %s AND domain = %s", (lease.job_id, lease.domain)
     ).fetchone()[0]
     peer_priority = priority(PEER_PAGE_MATCH, source.confidence, 0, source.hops)
+    queued = used
     for url in peers[: max(0, MAX_PAGES_PER_DOMAIN - used)]:
-        frontier.enqueue(conn, lease.job_id, url, lease.domain, "expand", peer_priority)
+        score = expand_priority(peer_priority, queued, source.is_list)
+        if frontier.enqueue(conn, lease.job_id, url, lease.domain, "expand", score):
+            queued += 1
 
 
 def _home_url(url: str) -> str:
