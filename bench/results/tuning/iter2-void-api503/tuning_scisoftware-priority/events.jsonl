@@ -1,0 +1,2 @@
+{"id": 5148, "type": "job_finished", "payload": {"status": "failed", "usd_spent": "0.000000", "stop_reason": "term_expansion_failed", "pages_fetched": 0}, "at": "2026-12-13T04:17:44.806093+05:30"}
+{"id": 5149, "type": "job_settled", "payload": {"usd_spent": "0.000000", "pages_fetched": 0}, "at": "2026-12-13T04:17:45.359078+05:30"}
