@@ -1,13 +1,15 @@
+import asyncio
 import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from urllib.parse import urljoin
 from urllib.robotparser import RobotFileParser
 
 import httpx
 from selectolax.lexbor import LexborHTMLParser
 
-from seedcrawl.netguard import PinnedTransport, UnsafeHost
+from seedcrawl.netguard import DnsFailure, PinnedTransport, UnsafeHost
 from seedcrawl.urls import canonical_url
 
 TIMEOUT_SECONDS = 10.0
@@ -47,16 +49,19 @@ class _BadRedirect(Exception):
     pass
 
 
+_BAD_URL = (UnicodeError, ValueError, httpx.InvalidURL)
+
+
 class Fetcher:
     def __init__(
         self,
         user_agent: str,
-        transport: httpx.AsyncBaseTransport | None = None,
+        transport_factory: Callable[[], httpx.AsyncBaseTransport] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ):
-        inner = transport or httpx.AsyncHTTPTransport(http2=True)
+        factory = transport_factory or (lambda: httpx.AsyncHTTPTransport(http2=True))
         self._client = httpx.AsyncClient(
-            transport=PinnedTransport(inner),
+            transport=PinnedTransport(factory),
             headers={"user-agent": user_agent},
             timeout=TIMEOUT_SECONDS,
             follow_redirects=False,
@@ -74,12 +79,16 @@ class Fetcher:
             response = await self._get(url)
         except UnsafeHost:
             return failure(blocked_reason="unsafe_host")
+        except DnsFailure:
+            return failure(error="dns_failed")
         except _TooManyRedirects:
             return failure(error="too_many_redirects")
         except _BadRedirect:
             return failure(error="bad_redirect")
-        except httpx.TimeoutException:
+        except (TimeoutError, httpx.TimeoutException):
             return failure(error="timeout")
+        except _BAD_URL:
+            return failure(error="invalid_url")
         except httpx.HTTPError:
             return failure(error="request_failed")
         return _to_result(url, response)
@@ -106,7 +115,7 @@ class Fetcher:
     async def _load_robots(self, origin: str) -> RobotFileParser | bool:
         try:
             response = await self._get(f"{origin}/robots.txt")
-        except (UnsafeHost, _TooManyRedirects, _BadRedirect, httpx.HTTPError):
+        except (UnsafeHost, DnsFailure, _TooManyRedirects, _BadRedirect, TimeoutError, httpx.HTTPError, *_BAD_URL):
             return False
         if response.status >= 500:
             return False
@@ -117,16 +126,19 @@ class Fetcher:
         return parser
 
     async def _get(self, url: str) -> _Response:
+        async with asyncio.timeout(TIMEOUT_SECONDS):
+            return await self._follow(url)
+
+    async def _follow(self, url: str) -> _Response:
         current = url
         for _ in range(MAX_REDIRECTS + 1):
             async with self._client.stream("GET", current) as response:
                 if response.status_code not in REDIRECT_STATUSES:
-                    return await _read(current, response)
+                    return await _read(canonical_url(current) or current, response)
                 target = response.headers.get("location")
-            resolved = canonical_url(target, base=current) if target else None
-            if resolved is None:
+            if not target:
                 raise _BadRedirect(target)
-            current = resolved
+            current = urljoin(current, target)
         raise _TooManyRedirects(url)
 
 

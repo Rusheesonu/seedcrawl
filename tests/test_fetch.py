@@ -1,3 +1,5 @@
+import asyncio
+
 import httpx
 import pytest
 
@@ -26,7 +28,9 @@ def resolve(monkeypatch):
 
 def make_fetcher(handler, clock=None):
     kwargs = {"clock": clock} if clock else {}
-    return Fetcher(user_agent="seedcrawl-test", transport=httpx.MockTransport(handler), **kwargs)
+    return Fetcher(
+        user_agent="seedcrawl-test", transport_factory=lambda: httpx.MockTransport(handler), **kwargs
+    )
 
 
 async def test_blocks_private_ip(resolve):
@@ -99,10 +103,7 @@ async def test_robots_disallow(resolve):
 
 
 async def test_robots_missing_allows_and_server_error_disallows(resolve):
-    status = {"code": 404}
-    fetcher = make_fetcher(lambda request: httpx.Response(status["code"]))
-    assert await fetcher.allowed("http://example.com/a") is True
-    status["code"] = 503
+    assert await make_fetcher(lambda request: httpx.Response(404)).allowed("http://example.com/a") is True
     assert await make_fetcher(lambda request: httpx.Response(503)).allowed("http://example.com/a") is False
 
 
@@ -189,3 +190,72 @@ def test_one_unsafe_address_among_many_rejects(monkeypatch):
 def test_public_addresses_pass(monkeypatch):
     monkeypatch.setattr(netguard, "_resolve", lambda host: [PUBLIC_IP, "2606:2800:220:1::1"])
     assert netguard.check_host("example.com") is None
+
+
+async def test_hostnames_sharing_an_ip_do_not_share_connections(resolve):
+    resolve.table["other.example"] = [PUBLIC_IP]
+    transports = []
+    snis = []
+
+    def factory():
+        def handler(request):
+            snis.append(request.extensions["sni_hostname"])
+            return httpx.Response(200, headers=HTML, text="<p>x</p>")
+
+        transports.append(httpx.MockTransport(handler))
+        return transports[-1]
+
+    fetcher = Fetcher(user_agent="seedcrawl-test", transport_factory=factory)
+    await fetcher.fetch("https://example.com/")
+    await fetcher.fetch("https://other.example/")
+    await fetcher.fetch("https://example.com/again")
+    assert len(transports) == 2
+    assert snis == ["example.com", "other.example", "example.com"]
+
+
+async def test_overall_deadline_covers_slow_body(resolve, monkeypatch):
+    monkeypatch.setattr("seedcrawl.fetch.TIMEOUT_SECONDS", 0.3)
+
+    class Trickle(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(100):
+                await asyncio.sleep(0.1)
+                yield b"a"
+
+    handler = lambda r: httpx.Response(200, headers=HTML, stream=Trickle())
+    result = await make_fetcher(handler).fetch("http://example.com/")
+    assert result.error == "timeout"
+
+
+async def test_overlong_hostname_does_not_raise(monkeypatch):
+    def label_too_long(host):
+        raise UnicodeError("label too long")
+
+    monkeypatch.setattr(netguard, "_resolve", label_too_long)
+    result = await make_fetcher(lambda r: httpx.Response(200)).fetch("http://" + "a" * 64 + ".com/")
+    assert result.error == "invalid_url"
+    assert result.blocked_reason is None
+
+
+async def test_dns_failure_is_an_error_not_a_block(monkeypatch):
+    def failing(host):
+        raise netguard.DnsFailure(host)
+
+    monkeypatch.setattr(netguard, "_resolve", failing)
+    result = await make_fetcher(lambda r: httpx.Response(200)).fetch("http://nowhere.example/")
+    assert result.error == "dns_failed"
+    assert result.blocked_reason is None
+
+
+async def test_redirect_keeps_exact_query_string(resolve):
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.query.decode())
+        if request.url.path == "/":
+            return httpx.Response(302, headers={"location": "/go?utm_source=a&z=1&a=2"})
+        return httpx.Response(200, headers=HTML, text="<p>ok</p>")
+
+    result = await make_fetcher(handler).fetch("http://example.com/")
+    assert seen[-1] == "utm_source=a&z=1&a=2"
+    assert result.final_url == "http://example.com/go?a=2&z=1"

@@ -1,10 +1,13 @@
 import asyncio
 import ipaddress
 import socket
+from collections import OrderedDict
+from collections.abc import Callable
 
 import httpx
 
 ALLOWED_PORTS = {"http": 80, "https": 443}
+MAX_HOST_TRANSPORTS = 256
 
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
@@ -13,11 +16,15 @@ class UnsafeHost(Exception):
     pass
 
 
+class DnsFailure(Exception):
+    pass
+
+
 def _resolve(host: str) -> list[str]:
     try:
         infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        raise UnsafeHost(f"cannot resolve {host}") from exc
+        raise DnsFailure(f"cannot resolve {host}") from exc
     return list(dict.fromkeys(info[4][0] for info in infos))
 
 
@@ -52,7 +59,7 @@ def vetted_addresses(host: str) -> list[str]:
     """Resolve host once and return its addresses, or raise if any is unsafe."""
     addresses = _resolve(host.strip("[]"))
     if not addresses:
-        raise UnsafeHost(f"{host} has no addresses")
+        raise DnsFailure(f"{host} has no addresses")
     for text in addresses:
         try:
             address = ipaddress.ip_address(text.split("%")[0])
@@ -74,10 +81,28 @@ class PinnedTransport(httpx.AsyncBaseTransport):
     to target a vetted IP while the Host header and the TLS server name keep the
     original hostname, so certificates are still verified against it and a later
     DNS answer cannot redirect the connection.
+
+    Connection pools are keyed by (scheme, hostname, port), one inner transport
+    each, so two hostnames sharing an IP never share a TLS connection.
     """
 
-    def __init__(self, inner: httpx.AsyncBaseTransport):
-        self._inner = inner
+    def __init__(self, transport_factory: Callable[[], httpx.AsyncBaseTransport]):
+        self._factory = transport_factory
+        self._transports: OrderedDict[tuple[str, str, int | None], httpx.AsyncBaseTransport] = (
+            OrderedDict()
+        )
+
+    async def _transport_for(self, url: httpx.URL) -> httpx.AsyncBaseTransport:
+        key = (url.scheme, url.host, url.port)
+        if key in self._transports:
+            self._transports.move_to_end(key)
+            return self._transports[key]
+        transport = self._factory()
+        self._transports[key] = transport
+        if len(self._transports) > MAX_HOST_TRANSPORTS:
+            _, oldest = self._transports.popitem(last=False)
+            await oldest.aclose()
+        return transport
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         url = request.url
@@ -86,16 +111,19 @@ class PinnedTransport(httpx.AsyncBaseTransport):
         if url.port not in (None, ALLOWED_PORTS[url.scheme]):
             raise UnsafeHost(f"port {url.port} is not allowed")
         addresses = await asyncio.to_thread(vetted_addresses, url.host)
+        inner = await self._transport_for(url)
         last_error: httpx.ConnectError | httpx.ConnectTimeout | None = None
         for address in addresses:
             try:
-                return await self._inner.handle_async_request(_pin(request, address))
+                return await inner.handle_async_request(_pin(request, address))
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 last_error = exc
         raise last_error
 
     async def aclose(self) -> None:
-        await self._inner.aclose()
+        transports, self._transports = list(self._transports.values()), OrderedDict()
+        for transport in transports:
+            await transport.aclose()
 
 
 def _pin(request: httpx.Request, address: str) -> httpx.Request:
