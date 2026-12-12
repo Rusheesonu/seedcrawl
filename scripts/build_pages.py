@@ -6,6 +6,8 @@
 The hosted page calls the API cross-origin, so config.js gets the API's base
 URL, and the API's CORS_ORIGINS must list the Pages origin. On Pages the
 watch view is index.html?job=<id>; 404.html sends /jobs/<id> links there.
+The explainer is how.html; bench/results.json and bench/curves.png are
+copied next to it when they exist.
 """
 
 import argparse
@@ -18,7 +20,7 @@ from urllib.parse import urlsplit
 
 from seedcrawl.api import open_limits_from
 from seedcrawl.config import Settings
-from seedcrawl.pages import JOB_ID, STATIC_DIR, ClientConfig, page_csp
+from seedcrawl.pages import BENCH_DIR, BENCH_FILES, JOB_ID, STATIC_DIR, ClientConfig, page_csp
 
 MARKER = ".nojekyll"
 API_BASE = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
@@ -75,21 +77,27 @@ def not_found_page() -> str:
     return NOT_FOUND_PAGE.replace("{digest}", f"sha256-{digest}").replace("{script}", NOT_FOUND_SCRIPT)
 
 
-def with_csp(html: str, api: str) -> str:
-    parts = urlsplit(api)
-    csp = page_csp(f"{parts.scheme}://{parts.netloc}", in_meta=True)
+def with_csp(html: str, connect_src: str) -> str:
+    csp = page_csp(connect_src, in_meta=True)
     meta = f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
     return html.replace(CHARSET_META, f"{CHARSET_META}\n{meta}", 1)
 
 
-def build(config: ClientConfig, out: Path) -> None:
+def build(config: ClientConfig, out: Path, bench_dir: Path = BENCH_DIR) -> None:
     if out.exists():
         if any(out.iterdir()) and not (out / MARKER).exists():
             raise SystemExit(f"{out} is not empty and is not an earlier build; not replacing it")
         shutil.rmtree(out)
     shutil.copytree(STATIC_DIR, out)
-    index = out / "index.html"
-    index.write_text(with_csp(index.read_text(), config.api))
+    parts = urlsplit(config.api)
+    api_origin = f"{parts.scheme}://{parts.netloc}"
+    index, how = out / "index.html", out / "how.html"
+    index.write_text(with_csp(index.read_text(), api_origin))
+    # The explainer also reads results.json from this site.
+    how.write_text(with_csp(how.read_text(), f"'self' {api_origin}"))
+    for name in BENCH_FILES:
+        if (bench_dir / name).is_file():
+            shutil.copyfile(bench_dir / name, out / name)
     (out / "config.js").write_text(config.script())
     (out / "404.html").write_text(not_found_page())
     # Pages runs Jekyll otherwise, which skips some files. It also marks the

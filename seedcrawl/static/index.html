@@ -20,7 +20,10 @@
 <div class="page">
   <header class="topbar">
     <a class="brand" data-link="start" href=".">seedcrawl</a>
-    <a class="topbar-link" data-link="start" href="." id="new-crawl" hidden>Start a new crawl</a>
+    <span class="topbar-links">
+      <a class="topbar-link" data-link="start" href="." id="new-crawl" hidden>Start a new crawl</a>
+      <a class="topbar-link" data-link="how" href="how">How it works</a>
+    </span>
   </header>
 
   <noscript><p class="notice">This page needs JavaScript to talk to the seedcrawl API.</p></noscript>
@@ -152,6 +155,7 @@
     <p>
       <span>seedcrawl is a discovery crawler I built.</span>
       <a id="readme-link" href="#" hidden>README</a>
+      <a data-link="how" href="how">How it works</a>
       <a id="about-link" href="about">How it crawls and how to block it</a>
       <label class="theme-pick">Theme
         <select id="theme">

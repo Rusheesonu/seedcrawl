@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>How it works · seedcrawl</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="how.css">
+<script src="config.js"></script>
+<script src="how.js" defer></script>
+</head>
+<body>
+<div class="page how">
+  <header class="topbar">
+    <a class="brand" data-link="start" href="./">seedcrawl</a>
+    <a class="topbar-link" data-link="start" href="./">Start a crawl</a>
+  </header>
+
+  <noscript><p class="notice">This page fills in its figures with JavaScript. Without it the text is still here, but the numbers and drawings are not.</p></noscript>
+
+  <main>
+    <section class="hero" aria-labelledby="hero-title">
+      <h1 class="title" id="hero-title">seedcrawl finds the sites you did not know to look for</h1>
+      <p class="lede">Give it a few seed sites and one sentence about what you want. It crawls outward from the
+        seeds, has a small model judge each new domain it finds, and only follows links from the domains that fit.</p>
+      <p class="hero-links">
+        <a class="hero-link" id="watch-example" href="./" hidden>Watch a finished crawl</a>
+        <a class="hero-link" data-link="start" href="./">Start a crawl</a>
+      </p>
+      <figure class="drawing pipeline">
+        <div class="drawing-wrap" id="pipeline" role="img"
+             aria-label="Seeds go into the frontier, a Postgres table ordered by priority. Workers lease a URL, fetch it, extract text and links, and judge the domain. Relevant domains send their links back into the frontier; other domains stop there. Every verdict is written as an event, which the API streams to the watch page."></div>
+        <figcaption>One crawl. The thick line is the work; the thin line is how you watch it.</figcaption>
+      </figure>
+    </section>
+
+    <section class="part" aria-labelledby="judge-title">
+      <h2 id="judge-title">Each new domain is judged once, from its home page, by a small model</h2>
+      <div class="cols">
+        <div class="prose">
+          <p>When a link points at a domain the crawl has not seen, I record the domain as a candidate and queue its
+            home page. One worker reads that page and settles the domain. Two workers that find the same domain at
+            once both try to insert it; the primary key lets exactly one of them, so a domain gets one row, one home
+            page and one model call.</p>
+          <ol class="steps">
+            <li><strong>Can it be fetched at all.</strong> A host that resolves to a non-public address, or whose
+              robots.txt disallows the page, is blocked. A name that does not resolve is an error.</li>
+            <li><strong>Cheap rules first.</strong> Network errors and HTTP errors settle as errors. A parked page
+              (“domain is for sale”) is not relevant. A page that is not HTML, or a near-empty page with a login
+              form, is unreadable. None of these costs a model call.</li>
+            <li><strong>Readable text.</strong> Scripts, styles, navigation and footers are stripped. If what is
+              left is shorter than <span data-fact="min_readable_chars"></span> characters, I read one more page:
+              a same-site page whose link looks like a list of partners or stockists, or else /about. Still too
+              short, and the domain is unreadable.</li>
+            <li><strong>Copies are caught.</strong> Text of at least <span data-fact="simhash_min_words"></span>
+              words gets a simhash. A home page that is a near copy of one already judged in this crawl is marked
+              not relevant without a model call.</li>
+            <li><strong>The judge.</strong> <code data-fact="judge_model"></code> reads the first
+              <span data-fact="max_page_chars"></span> characters and must answer through one forced tool call,
+              <code>record_verdict</code>. The page is wrapped as data and the instructions say it is never
+              instructions, since it comes from a site I do not control.</li>
+          </ol>
+        </div>
+        <aside class="aside">
+          <h3>The forced tool call</h3>
+          <dl class="fields">
+            <div><dt><code>relevant</code></dt><dd>Is the site itself the kind described, not merely about it.</dd></div>
+            <div><dt><code>confidence</code></dt><dd>From zero to one. It becomes the score on the watch page and feeds the priority of every link the domain sends out.</dd></div>
+            <div><dt><code>is_list_of_such_sites</code></dt><dd>Does the page link out to several sites of that kind. A list page has its links followed even when it is not relevant itself.</dd></div>
+            <div><dt><code>reason</code></dt><dd>One sentence, cut to <span data-fact="max_reason_words"></span> words.</dd></div>
+          </dl>
+          <p class="aside-note">A call costs <span data-fact="usd_per_mtok.input" data-format="usd"></span> per
+            million input tokens and <span data-fact="usd_per_mtok.output" data-format="usd"></span> per million
+            output tokens. Spend is charged in its own transaction as soon as the call returns.</p>
+        </aside>
+      </div>
+
+      <div class="examples" id="examples">
+        <h3>Two verdicts from the example crawl, as the API returns them</h3>
+        <p class="examples-note" id="examples-note">Loading the example crawl.</p>
+        <div class="verdicts" id="verdicts" hidden></div>
+      </div>
+    </section>
+
+    <section class="part" aria-labelledby="frontier-title">
+      <h2 id="frontier-title">The frontier fetches the most promising link first</h2>
+      <div class="cols">
+        <div class="prose">
+          <p>The frontier is a Postgres table of URLs. Every new home page gets a priority when its link is found,
+            and workers always lease the highest one whose host is free.</p>
+          <p class="formula" aria-label="Priority formula">
+            <span class="term"><span data-fact="weights.anchor"></span> × anchor match</span>
+            <span class="op">+</span>
+            <span class="term"><span data-fact="weights.parent"></span> × parent confidence</span>
+            <span class="op">+</span>
+            <span class="term"><span data-fact="weights.inlink"></span> × relevant inlinks</span>
+            <span class="op">−</span>
+            <span class="term"><span data-fact="weights.hops"></span> × hops ÷ <span data-fact="max_hops"></span></span>
+          </p>
+          <dl class="fields">
+            <div><dt>Anchor match</dt><dd>At the start of a crawl one model call turns the sentence into up to
+              <span data-fact="max_terms"></span> words and phrases a relevant page would contain. A link scores by
+              how many of them appear in its anchor text and the text around it; phrases count
+              <span data-fact="phrase_weight"></span> times, and the score is full once
+              <span data-fact="anchor_full_share" data-format="percent"></span> of the weight is present.</dd></div>
+            <div><dt>Parent confidence</dt><dd>The judge’s confidence in the domain the link was found on. Seed
+              domains count as relevant and certain.</dd></div>
+            <div><dt>Relevant inlinks</dt><dd>How many distinct relevant domains link to it, on a log scale that is
+              full at <span data-fact="inlink_full_at"></span>. When a new one arrives, the queued home page’s
+              priority is raised by exactly the change.</dd></div>
+            <div><dt>Hops</dt><dd>Links away from a seed, along the path that found the domain first. Links are only
+              followed from relevant or list domains, and stop at <span data-fact="max_hops"></span> hops.</dd></div>
+          </dl>
+          <p>On relevant and list domains I also queue list-like pages (partners, stockists, links, directory), up to
+            <span data-fact="max_pages_per_domain"></span> URLs per domain per crawl. In the benchmark the baseline is
+            the same crawler in first-in, first-out order: every priority is stored as zero, so insertion order
+            decides.</p>
+        </div>
+        <figure class="drawing weights">
+          <div class="drawing-wrap" id="weights" role="img" aria-label="The four priority weights drawn to scale"></div>
+          <figcaption>The weights to scale. Hops can only take priority away.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="part" aria-labelledby="crash-title">
+      <h2 id="crash-title">A worker can be killed at any moment, and a late worker cannot write</h2>
+      <div class="cols cols-single">
+        <div class="prose">
+          <p>Workers keep no state. A lease on a URL lasts <span data-fact="lease_seconds" data-format="seconds"></span>
+            and carries a fresh random token. While a worker fetches and waits on the model it renews the lease
+            every <span data-fact="renew_every_seconds" data-format="seconds"></span>; a renewal that finds the
+            lease gone cancels the work.</p>
+          <p>Every write that records work checks the token. A page is reserved against the budget only while the
+            lease is current, before the request goes out. The result is one transaction that marks the row done
+            only where the token still matches; if no row matches, the whole transaction rolls back, links and
+            verdict included. Spend is the one exception on purpose: a model call is charged even when its result
+            is then dropped.</p>
+          <p>Every worker process runs a janitor, and an advisory lock lets one sweep at a time. Every
+            <span data-fact="janitor_interval_seconds" data-format="every"></span> it returns expired leases to the
+            queue, which clears their token. A URL that has been leased
+            <span data-fact="max_reap_attempts"></span> times is given up; one whose processing raised an error is
+            given up after <span data-fact="max_attempts"></span> attempts.</p>
+          <p>Writes are idempotent where a retry can repeat them: URLs are unique per crawl, a domain is inserted
+            once, and an inlink counts once per linking domain.</p>
+          <p>What this does not stop is a repeat request. A worker killed after fetching a page and before
+            committing leaves that page to be fetched again. The chaos benchmark kills worker processes on a timer
+            and counts lost URLs, duplicate results and repeat requests separately; I do not claim the last one is
+            zero.</p>
+        </div>
+      </div>
+      <figure class="drawing timeline">
+        <div class="drawing-wrap" id="timeline" role="img"
+             aria-label="Worker A leases a URL with token one and stops renewing. The lease expires and the janitor returns the URL to the queue. Worker B leases it with token two and commits. Worker A wakes up and tries to write with token one; no row matches and its transaction rolls back."></div>
+        <figcaption>A stalled worker against a live one, on one frontier row, not to scale.</figcaption>
+      </figure>
+    </section>
+
+    <section class="part" aria-labelledby="polite-title">
+      <h2 id="polite-title">One request per host at a time, and only to the public internet</h2>
+      <div class="cols cols-even">
+        <dl class="fields">
+          <div><dt>robots.txt</dt><dd>Checked before every page and cached for
+            <span data-fact="robots_ttl_seconds" data-format="seconds"></span> per site in each worker process. If
+            robots.txt answers with a server error or cannot be reached, I treat the site as closed.</dd></div>
+          <div><dt>Politeness</dt><dd>A lease holds its site (the registrable domain, so subdomains share it) for
+            as long as it runs, across every crawl and worker. When it ends, the next request to that site waits at
+            least <span data-fact="host_delay_seconds" data-format="seconds"></span>.</dd></div>
+          <div><dt>Block list</dt><dd>Social networks, media platforms, CDNs, payment and app stores, search
+            engines and link shorteners, with all their subdomains, are never followed.</dd></div>
+          <div><dt>User agent</dt><dd>It names itself seedcrawl and links to <a data-link="about" href="about">a page</a>
+            that says what it does and how to block it.</dd></div>
+        </dl>
+        <dl class="fields">
+          <div><dt>Public addresses only</dt><dd>Every request, redirects included, resolves its host once and is
+            refused if any address is not a global one: private, loopback, link-local, multicast or reserved,
+            including IPv4 hidden inside IPv6. The connection goes to the vetted address, with the original name kept for TLS. Only ports
+            <span data-fact="allowed_ports" data-format="list"></span>, at most
+            <span data-fact="max_redirects"></span> redirects, <span data-fact="fetch_timeout_seconds" data-format="seconds"></span>
+            and the first <span data-fact="max_body_bytes" data-format="bytes"></span> of a page.</dd></div>
+          <div><dt>Page budget</dt><dd>An exact cap. Each page is reserved in the same statement that checks the
+            budget, so no crawl fetches more pages than it was given.</dd></div>
+          <div><dt>Spend and time</dt><dd>Checked after every result, with a daily cap across all crawls. Calls
+            already in flight still finish, so a crawl can pass its spend budget by those calls.</dd></div>
+          <div><dt>Per crawl</dt><dd>Up to <span data-fact="limits.seeds"></span> seeds,
+            <span data-fact="limits.pages"></span> pages, <span data-fact="limits.usd" data-format="usd"></span> and
+            <span data-fact="limits.minutes"></span> minutes; <span data-fact="limits.running_jobs_per_key"></span>
+            crawls at once per API key.<span id="open-limits"></span></dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="part" aria-labelledby="results-title">
+      <h2 id="results-title">Priority order against first in, first out</h2>
+      <p class="part-lede">Each benchmark runs the same crawl twice with the same seeds, budget and judge; only the
+        frontier order changes.</p>
+      <div id="results">
+        <p class="results-state" id="results-state">Loading the benchmark results.</p>
+      </div>
+    </section>
+
+    <section class="part" aria-labelledby="limits-title">
+      <h2 id="limits-title">What it does not do yet</h2>
+      <ul class="limits" id="limits">
+        <li>Repeat-request counts cover page fetches only. robots.txt requests and redirect hops are not logged.</li>
+        <li>Sitemaps are skipped. It only follows links in the HTML it reads.</li>
+        <li>Sites that render with JavaScript are read as served HTML. A near-empty home page gets one more page
+          read; after that the domain is unreadable.</li>
+        <li>A Crawl-delay line in robots.txt is not read; every host gets the same delay.</li>
+        <li>The judge can be wrong. Precision is measured by hand on a random sample, not assumed.</li>
+        <li>Search expansion is not built. Finding seeds through a search API is the next step.</li>
+        <li id="open-limit-item" hidden></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>
+      <span>seedcrawl is a discovery crawler I built.</span>
+      <a id="readme-link" href="#" hidden>README</a>
+      <a data-link="about" href="about">How it crawls and how to block it</a>
+      <label class="theme-pick">Theme
+        <select id="theme">
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+    </p>
+  </footer>
+</div>
+</body>
+</html>

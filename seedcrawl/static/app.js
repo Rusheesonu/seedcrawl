@@ -1292,6 +1292,7 @@
 
   function setLinks() {
     document.querySelectorAll('[data-link="start"]').forEach((a) => a.setAttribute("href", startHref()));
+    document.querySelectorAll('[data-link="how"]').forEach((a) => a.setAttribute("href", PAGES ? "how.html" : "/how"));
     $("about-link").setAttribute("href", apiUrl("/about"));
     const readme = String(window.SEEDCRAWL_README || "");
     if (/^https:\/\//.test(readme)) {

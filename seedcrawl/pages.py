@@ -1,6 +1,7 @@
-"""The single-page app in seedcrawl/static: the start form at / and the watch view at /jobs/{id}.
+"""The pages in seedcrawl/static: the start form at /, the watch view at
+/jobs/{id} and the explainer at /how.
 
-The API serves it here; scripts/build_pages.py builds the same files for a
+The API serves them here; scripts/build_pages.py builds the same files for a
 static host. Both write config.js from ClientConfig.
 """
 
@@ -9,16 +10,23 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from starlette.responses import RedirectResponse, Response
+from starlette.exceptions import HTTPException
+from starlette.responses import FileResponse, RedirectResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
+from seedcrawl import config, fetch, frontier, judge, priority
+from seedcrawl.crawl import CURVE_EVERY_PAGES, SIMHASH_MIN_WORDS, CrawlSettings
 from seedcrawl.jobs import OpenLimits
+from seedcrawl.netguard import ALLOWED_PORTS
 
 STATIC_DIR = Path(__file__).with_name("static")
+# Written by bench/report.py. The explainer shows them when they exist.
+BENCH_DIR = Path(__file__).parents[1] / "bench"
+BENCH_FILES = ("results.json", "curves.png")
 JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # Small files that change with every deploy: always revalidate them.
-REVALIDATED = {"index.html", "app.js", "app.css", "config.js"}
+REVALIDATED = {"index.html", "app.js", "app.css", "how.html", "how.js", "how.css", "config.js"}
 
 
 def page_csp(connect_src: str, script_src: str = "'self'", *, in_meta: bool = False) -> str:
@@ -40,6 +48,47 @@ def page_csp(connect_src: str, script_src: str = "'self'", *, in_meta: bool = Fa
 
 
 PAGE_CSP = page_csp("'self'")
+
+
+def page_facts() -> dict:
+    """The settings the explainer quotes, read from the code that uses them."""
+    crawl = CrawlSettings()
+    inlink_full_at = next(n for n in range(1, 1000) if priority.inlink_score(n) >= 1.0)
+    return {
+        "judge_model": config.JUDGE_MODEL,
+        "usd_per_mtok": {"input": config.HAIKU_INPUT_USD_PER_MTOK, "output": config.HAIKU_OUTPUT_USD_PER_MTOK},
+        "weights": {"anchor": config.W_ANCHOR, "parent": config.W_PARENT,
+                    "inlink": config.W_INLINK, "hops": config.W_HOPS},
+        "max_hops": config.MAX_HOPS,
+        "inlink_full_at": inlink_full_at,
+        "anchor_full_share": priority.FULL_SCORE_SHARE,
+        "phrase_weight": priority.PHRASE_WEIGHT,
+        "max_terms": priority.MAX_TERMS,
+        "host_delay_seconds": config.HOST_DELAY_SECONDS,
+        "max_pages_per_domain": config.MAX_PAGES_PER_DOMAIN,
+        "min_readable_chars": judge.MIN_READABLE_CHARS,
+        "max_page_chars": judge.MAX_PAGE_CHARS,
+        "max_reason_words": judge.MAX_REASON_WORDS,
+        "simhash_min_words": SIMHASH_MIN_WORDS,
+        "lease_seconds": crawl.lease_seconds,
+        "renew_every_seconds": crawl.lease_seconds / 3,
+        "janitor_interval_seconds": crawl.janitor_interval,
+        "max_attempts": frontier.MAX_ATTEMPTS,
+        "max_reap_attempts": frontier.MAX_REAP_ATTEMPTS,
+        "robots_ttl_seconds": fetch.ROBOTS_TTL_SECONDS,
+        "fetch_timeout_seconds": fetch.TIMEOUT_SECONDS,
+        "max_redirects": fetch.MAX_REDIRECTS,
+        "max_body_bytes": fetch.MAX_BODY_BYTES,
+        "allowed_ports": sorted(ALLOWED_PORTS.values()),
+        "curve_every_pages": CURVE_EVERY_PAGES,
+        "limits": {
+            "seeds": config.MAX_SEEDS_PER_JOB,
+            "pages": config.MAX_PAGES_PER_JOB,
+            "usd": f"{config.MAX_USD_PER_JOB:.2f}",
+            "minutes": config.MAX_MINUTES_PER_JOB,
+            "running_jobs_per_key": config.MAX_RUNNING_JOBS_PER_KEY,
+        },
+    }
 
 
 @dataclass(frozen=True)
@@ -64,6 +113,7 @@ class ClientConfig:
             },
             "SEEDCRAWL_EXAMPLE_JOB": self.example_job,
             "SEEDCRAWL_README": self.readme,
+            "SEEDCRAWL_FACTS": page_facts(),
         }
         required = {"SEEDCRAWL_API", "SEEDCRAWL_MODE", "SEEDCRAWL_OPEN"}
         # json.dumps escapes quotes and, with ensure_ascii, line separators.
@@ -78,8 +128,16 @@ def config_response(config: ClientConfig) -> Response:
     return Response(config.script(), media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
 
+def bench_file(name: str) -> FileResponse:
+    """A benchmark output from BENCH_DIR, or 404 while there is none."""
+    path = BENCH_DIR / name
+    if name not in BENCH_FILES or not path.is_file():
+        raise HTTPException(404, "no benchmark results yet")
+    return FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+
 class AppFiles(StaticFiles):
-    """The app's files, with index.html for /jobs/{id}.
+    """The app's files, with index.html for /jobs/{id} and how.html for /how.
 
     The page uses relative asset paths so the same files also work from a
     static host. Under /jobs/ those paths resolve to /jobs/app.js and so on,
@@ -92,7 +150,11 @@ class AppFiles(StaticFiles):
     async def get_response(self, path: str, scope: Scope) -> Response:
         head, _, rest = path.partition("/")
         if head == "jobs" and JOB_ID.fullmatch(rest) and scope["path"].endswith("/"):
-            return _without_slash(rest, scope)
+            return _without_slash(f"/jobs/{rest}", scope)
+        if path == "how":
+            if scope["path"].endswith("/"):
+                return _without_slash("/how", scope)
+            path = "how.html"
         if head == "jobs" and rest:
             path = "index.html" if JOB_ID.fullmatch(rest) else rest
         response = await super().get_response(path, scope)
@@ -104,8 +166,8 @@ class AppFiles(StaticFiles):
         return response
 
 
-def _without_slash(job_id: str, scope: Scope) -> RedirectResponse:
-    """/jobs/{id}/ would resolve the page's relative assets one level too deep."""
+def _without_slash(url: str, scope: Scope) -> RedirectResponse:
+    """/jobs/{id}/ and /how/ would resolve the page's relative assets one level too deep."""
     query = scope.get("query_string", b"").decode("latin-1")
-    url = f"/jobs/{job_id}" + (f"?{query}" if query else "")
+    url += f"?{query}" if query else ""
     return RedirectResponse(url, status_code=308)

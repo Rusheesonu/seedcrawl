@@ -113,6 +113,7 @@ main { flex: 1; }
 }
 
 .brand { font-weight: 500; text-decoration: none; }
+.topbar-links { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 20px; }
 .topbar-link { font-size: var(--size-body); }
 
 /* Shared type */

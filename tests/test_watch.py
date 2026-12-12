@@ -81,7 +81,7 @@ async def test_app_files_are_revalidated(client, path):
 async def test_config_points_the_page_at_its_own_origin(client):
     response = await client.get("/config.js")
     assert response.headers["content-type"].startswith("text/javascript")
-    assert response.text.splitlines() == [
+    assert response.text.splitlines()[:3] == [
         'window.SEEDCRAWL_API = "";', 'window.SEEDCRAWL_MODE = "api";', "window.SEEDCRAWL_OPEN = false;",
     ]
 

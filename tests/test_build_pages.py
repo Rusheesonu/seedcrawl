@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from scripts import build_pages
+from seedcrawl.pages import ClientConfig, page_facts
 
 
 def test_build_copies_the_app_and_writes_the_api_base(tmp_path):
@@ -17,7 +18,7 @@ def test_build_copies_the_app_and_writes_the_api_base(tmp_path):
     build_pages.main(["--api", "https://api.example.org/", "--out", str(out)])
     for name in ("index.html", "app.js", "app.css", "config.js", "vendor/d3-force.min.js"):
         assert (out / name).is_file(), name
-    assert (out / "config.js").read_text().splitlines() == [
+    assert (out / "config.js").read_text().splitlines()[:3] == [
         'window.SEEDCRAWL_API = "https://api.example.org";',
         'window.SEEDCRAWL_MODE = "pages";',
         "window.SEEDCRAWL_OPEN = false;",
@@ -112,3 +113,37 @@ def redirect_target(path: str) -> str | None:
 ])
 def test_404_page_redirects_job_paths_on_this_origin_only(path, target):
     assert redirect_target(path) == target
+
+
+def test_build_copies_the_how_page_with_a_csp_that_also_allows_its_own_origin(tmp_path):
+    out = tmp_path / "site"
+    build_pages.main(["--api", "https://api.example.org", "--out", str(out)])
+    for name in ("how.html", "how.js", "how.css"):
+        assert (out / name).is_file(), name
+    (csp,) = re.findall(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)">', (out / "how.html").read_text())
+    assert "connect-src 'self' https://api.example.org;" in csp
+
+
+def test_build_writes_the_page_facts(tmp_path):
+    out = tmp_path / "site"
+    build_pages.main(["--api", "https://api.example.org", "--out", str(out)])
+    lines = (out / "config.js").read_text().splitlines()
+    assert f"window.SEEDCRAWL_FACTS = {json.dumps(page_facts())};" in lines
+
+
+def test_build_copies_benchmark_results_when_present(tmp_path):
+    bench = tmp_path / "bench"
+    bench.mkdir()
+    (bench / "results.json").write_text('{"runs": []}\n')
+    (bench / "curves.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    out = tmp_path / "site"
+    build_pages.build(ClientConfig(api="https://api.example.org", mode="pages"), out, bench_dir=bench)
+    assert (out / "results.json").read_text() == '{"runs": []}\n'
+    assert (out / "curves.png").read_bytes() == b"\x89PNG\r\n\x1a\n"
+
+
+def test_build_leaves_benchmark_results_out_when_absent(tmp_path):
+    out = tmp_path / "site"
+    build_pages.build(ClientConfig(api="https://api.example.org", mode="pages"), out, bench_dir=tmp_path / "none")
+    assert not (out / "results.json").exists()
+    assert not (out / "curves.png").exists()
