@@ -81,6 +81,11 @@ def events_after(conn: psycopg.Connection, job_id: str, cursor: int) -> list[tup
     ).fetchall()
 
 
+def is_settled(conn: psycopg.Connection, job_id: str) -> bool:
+    row = conn.execute("SELECT settled_at IS NOT NULL FROM jobs WHERE id = %s", (job_id,)).fetchone()
+    return row is None or row[0]
+
+
 def spent_today(conn: psycopg.Connection):
     return conn.execute(
         "SELECT COALESCE((SELECT usd FROM spend_daily WHERE day = (now() AT TIME ZONE 'utc')::date), 0)"

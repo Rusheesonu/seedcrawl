@@ -9,6 +9,7 @@ starts queued jobs.
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -18,10 +19,19 @@ from typing import Annotated
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from seedcrawl import keys, queries
+from seedcrawl.guards import (
+    RequestGuardMiddleware,
+    StreamLimiter,
+    http_error,
+    validation_error,
+)
 from seedcrawl.budget import stop_job
 from seedcrawl.config import (
     MAX_MINUTES_PER_JOB,
@@ -36,6 +46,15 @@ from seedcrawl.urls import canonical_url
 
 POLL_SECONDS = 0.5
 KEEPALIVE_SECONDS = 15.0
+# A stream outlives no job: the longest job plus a margin for settling.
+MAX_STREAM_SECONDS = (MAX_MINUTES_PER_JOB + 5) * 60
+MAX_SEED_CHARS = 2048
+MAX_AUTHORIZATION_CHARS = 256
+API_POOL_SIZE = 4
+API_POOL_MAX_SIZE = 10
+BIGINT_MAX = 2**63 - 1
+
+ABOUT_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
 
 ABOUT_HTML = """<!doctype html>
 <html lang="en">
@@ -73,7 +92,9 @@ class BudgetIn(BaseModel):
 class DiscoverIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    seeds: list[str] = Field(min_length=1, max_length=MAX_SEEDS_PER_JOB)
+    seeds: list[Annotated[str, StringConstraints(max_length=MAX_SEED_CHARS)]] = Field(
+        min_length=1, max_length=MAX_SEEDS_PER_JOB
+    )
     looking_for: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=300)]
     budget: BudgetIn
 
@@ -99,7 +120,8 @@ Conn = Annotated[psycopg.Connection, Depends(get_conn)]
 
 def current_key_id(conn: Conn, authorization: Annotated[str | None, Header()] = None) -> int:
     scheme, _, token = (authorization or "").partition(" ")
-    key_id = keys.find_key_id(conn, token.strip()) if scheme.lower() == "bearer" and token else None
+    usable = scheme.lower() == "bearer" and token and len(authorization) <= MAX_AUTHORIZATION_CHARS
+    key_id = keys.find_key_id(conn, token.strip()) if usable else None
     if key_id is None:
         raise HTTPException(401, "missing or invalid API key", headers={"WWW-Authenticate": "Bearer"})
     return key_id
@@ -115,18 +137,22 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         owned = app.state.pool is None
         if owned:
-            app.state.pool = open_pool(settings.database_url)
+            app.state.pool = open_pool(settings.database_url, API_POOL_SIZE, API_POOL_MAX_SIZE)
         yield
         if owned:
             app.state.pool.close()
 
     app = FastAPI(title="seedcrawl", lifespan=lifespan)
     app.state.pool = pool
+    app.state.streams = StreamLimiter(settings.sse_max_streams, settings.sse_max_streams_per_job)
+    app.add_exception_handler(StarletteHTTPException, http_error)
+    app.add_exception_handler(RequestValidationError, validation_error)
+    app.add_middleware(RequestGuardMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
         allow_methods=["GET", "POST"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "Last-Event-ID"],
     )
 
     @app.get("/healthz")
@@ -139,11 +165,12 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         return {"ok": True}
 
     @app.get("/about", response_class=HTMLResponse)
-    def about() -> str:
-        return ABOUT_HTML
+    def about() -> HTMLResponse:
+        return HTMLResponse(ABOUT_HTML, headers={"Content-Security-Policy": ABOUT_CSP})
 
     @app.post("/v1/discover", status_code=201)
     def discover(body: DiscoverIn, conn: Conn, key_id: KeyId):
+        # Best effort: the worker's budget check is the real guard on spend.
         if queries.spent_today(conn) >= settings.daily_usd_cap:
             raise HTTPException(503, "The daily spend cap is reached. Try again after 00:00 UTC.")
         budget = Budget(body.budget.pages, body.budget.usd, body.budget.minutes)
@@ -218,11 +245,15 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         pool = request.app.state.pool
         if not await asyncio.to_thread(_job_exists, pool, job_id):
             raise HTTPException(404, "unknown job")
-        cursor = int(last_event_id) if last_event_id and last_event_id.isdigit() else 0
+        limiter: StreamLimiter = request.app.state.streams
+        if not limiter.acquire(job_id):
+            raise HTTPException(503, "Too many event streams are open. Retry shortly.")
+        release = _once(lambda: limiter.release(job_id))
         return StreamingResponse(
-            _event_stream(pool, job_id, cursor),
+            _event_stream(pool, job_id, _parse_cursor(last_event_id), release),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            background=BackgroundTask(release),
         )
 
     return app
@@ -240,24 +271,54 @@ def _job_exists(pool, job_id: str) -> bool:
         return queries.job_row(conn, job_id) is not None
 
 
-def _fetch_events(pool, job_id: str, cursor: int) -> list[tuple[int, str, dict]]:
+def _parse_cursor(last_event_id: str | None) -> int:
+    """The Last-Event-ID as an event id; anything that is not a valid bigint means start over."""
+    if last_event_id and re.fullmatch(r"[0-9]{1,19}", last_event_id):
+        return min(int(last_event_id), BIGINT_MAX)
+    return 0
+
+
+def _once(fn):
+    done = False
+
+    def run() -> None:
+        nonlocal done
+        if not done:
+            done = True
+            fn()
+
+    return run
+
+
+def _poll(pool, job_id: str, cursor: int) -> tuple[list[tuple[int, str, dict]], bool]:
+    """New events after the cursor, and whether the job is settled when there are none."""
     with pool.connection() as conn:
-        return queries.events_after(conn, job_id, cursor)
+        events = queries.events_after(conn, job_id, cursor)
+        return events, (not events and queries.is_settled(conn, job_id))
 
 
-async def _event_stream(pool, job_id: str, cursor: int) -> AsyncIterator[str]:
-    """Yield server-sent events after `cursor`, ending once job_settled has been sent."""
-    last_sent = time.monotonic()
-    while True:
-        for event_id, event_type, payload in await asyncio.to_thread(
-            _fetch_events, pool, job_id, cursor
-        ):
-            cursor = event_id
-            last_sent = time.monotonic()
-            yield f"id: {event_id}\nevent: {event_type}\ndata: {json.dumps(payload)}\n\n"
-            if event_type == "job_settled":
+async def _event_stream(pool, job_id: str, cursor: int, release) -> AsyncIterator[str]:
+    """Yield server-sent events after `cursor`.
+
+    Ends after job_settled is sent, when a poll finds nothing new and the job
+    is already settled (a client reconnecting past job_settled), or at
+    MAX_STREAM_SECONDS.
+    """
+    started = last_sent = time.monotonic()
+    try:
+        while time.monotonic() - started < MAX_STREAM_SECONDS:
+            events, settled = await asyncio.to_thread(_poll, pool, job_id, cursor)
+            for event_id, event_type, payload in events:
+                cursor = event_id
+                last_sent = time.monotonic()
+                yield f"id: {event_id}\nevent: {event_type}\ndata: {json.dumps(payload)}\n\n"
+                if event_type == "job_settled":
+                    return
+            if settled:
                 return
-        if time.monotonic() - last_sent >= KEEPALIVE_SECONDS:
-            last_sent = time.monotonic()
-            yield ": keepalive\n\n"
-        await asyncio.sleep(POLL_SECONDS)
+            if time.monotonic() - last_sent >= KEEPALIVE_SECONDS:
+                last_sent = time.monotonic()
+                yield ": keepalive\n\n"
+            await asyncio.sleep(POLL_SECONDS)
+    finally:
+        release()

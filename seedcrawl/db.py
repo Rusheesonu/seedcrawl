@@ -9,8 +9,10 @@ def connect(url: str) -> psycopg.Connection:
     return psycopg.connect(url, autocommit=True)
 
 
-def pool(url: str, size: int = 4) -> ConnectionPool:
-    return ConnectionPool(url, min_size=size, kwargs={"autocommit": True}, open=True)
+def pool(url: str, size: int = 4, max_size: int | None = None) -> ConnectionPool:
+    return ConnectionPool(
+        url, min_size=size, max_size=max_size or size, kwargs={"autocommit": True}, open=True
+    )
 
 
 def apply_schema(conn: psycopg.Connection) -> None:

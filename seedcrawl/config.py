@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     # Comma-separated origins allowed to call the API from a browser; empty allows none.
     cors_origins: str = ""
 
+    # Concurrent event streams the API serves, in all and for any one job.
+    sse_max_streams: int = 50
+    sse_max_streams_per_job: int = 10
+
     @property
     def watch_url_base(self) -> str:
         return (self.watch_base_url or self.public_base_url).rstrip("/")

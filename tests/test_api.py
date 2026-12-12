@@ -46,8 +46,13 @@ def pool(_schema_ready, conn):
 
 
 @pytest.fixture
-async def client(settings, pool):
-    transport = httpx.ASGITransport(app=create_app(settings, pool))
+def app(settings, pool):
+    return create_app(settings, pool)
+
+
+@pytest.fixture
+async def client(app):
+    transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://api") as http:
         yield http
 
@@ -205,7 +210,8 @@ async def test_discover_is_refused_when_the_daily_cap_is_spent(client, conn, key
     conn.execute("INSERT INTO spend_daily (day, usd) VALUES ((now() AT TIME ZONE 'utc')::date, 10)")
     response = await client.post("/v1/discover", json=BODY, headers=auth(key))
     assert response.status_code == 503
-    assert "daily" in response.json()["detail"]
+    assert response.json()["error"]["code"] == "unavailable"
+    assert "daily" in response.json()["error"]["message"]
 
 
 # job status
@@ -437,3 +443,118 @@ async def test_empty_cors_origins_allow_nobody(settings, pool):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api") as http:
         response = await http.get("/healthz", headers={"Origin": ALLOWED_ORIGIN})
     assert "access-control-allow-origin" not in response.headers
+
+
+# stream limits and lifetime
+
+
+async def test_stream_caps_per_job_and_in_total_then_frees_slots(client, app, conn):
+    job_id = make_job(conn)
+    db.emit_event(conn, job_id, "job_settled", {})
+    limiter = app.state.streams
+    limiter.per_job[job_id] = limiter.per_job_limit
+    refused = await client.get(f"/v1/jobs/{job_id}/events")
+    assert refused.status_code == 503 and "Too many" in refused.json()["error"]["message"]
+    limiter.per_job.clear()
+    limiter.per_job["elsewhere"] = limiter.total_limit
+    assert (await client.get(f"/v1/jobs/{job_id}/events")).status_code == 503
+    limiter.per_job.clear()
+    assert (await client.get(f"/v1/jobs/{job_id}/events")).status_code == 200
+    assert sum(limiter.per_job.values()) == 0
+
+
+async def test_reconnect_past_job_settled_ends_at_once(client, conn):
+    job_id = make_job(conn)
+    db.emit_event(conn, job_id, "job_settled", {})
+    conn.execute("UPDATE jobs SET settled_at = now() WHERE id = %s", (job_id,))
+    last = conn.execute("SELECT max(id) FROM events").fetchone()[0]
+    response = await client.get(f"/v1/jobs/{job_id}/events", headers={"Last-Event-ID": str(last)})
+    assert response.status_code == 200 and response.text == ""
+
+
+async def test_settled_job_without_a_settled_event_ends_the_stream(client, conn):
+    job_id = make_job(conn)
+    db.emit_event(conn, job_id, "job_finished", {})
+    conn.execute("UPDATE jobs SET settled_at = now() WHERE id = %s", (job_id,))
+    response = await client.get(f"/v1/jobs/{job_id}/events")
+    assert [f["event"] for f in parse_sse(response.text)] == ["job_finished"]
+
+
+async def test_stream_ends_at_its_maximum_lifetime(client, conn, monkeypatch):
+    monkeypatch.setattr("seedcrawl.api.POLL_SECONDS", 0.01)
+    monkeypatch.setattr("seedcrawl.api.MAX_STREAM_SECONDS", 0.1)
+    job_id = make_job(conn)
+    response = await client.get(f"/v1/jobs/{job_id}/events")
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize("header", ["99999999999999999999", "-1", "1e3"])
+async def test_out_of_range_last_event_id_starts_over(client, conn, header):
+    job_id = make_job(conn)
+    db.emit_event(conn, job_id, "job_settled", {})
+    response = await client.get(f"/v1/jobs/{job_id}/events", headers={"Last-Event-ID": header})
+    assert response.status_code == 200
+    assert [f["event"] for f in parse_sse(response.text)] == ["job_settled"]
+
+
+# size limits
+
+
+async def test_oversized_seed_is_rejected(client, key):
+    body = {**BODY, "seeds": ["https://lanternhq.com/" + "a" * 2048]}
+    assert (await client.post("/v1/discover", json=body, headers=auth(key))).status_code == 422
+
+
+async def test_oversized_authorization_is_401(client):
+    response = await client.post("/v1/discover", json=BODY, headers=auth("sc_" + "a" * 300))
+    assert response.status_code == 401
+
+
+async def test_declared_oversized_body_is_413(client, key):
+    response = await client.post(
+        "/v1/discover", content=b"x" * 70_000, headers={**auth(key), "Content-Type": "application/json"}
+    )
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "payload_too_large"
+
+
+async def test_streamed_oversized_body_is_413(client, key):
+    async def chunks():
+        for _ in range(20):
+            yield b" " * 4096
+
+    response = await client.post(
+        "/v1/discover", content=chunks(), headers={**auth(key), "Content-Type": "application/json"}
+    )
+    assert response.status_code == 413
+
+
+# headers and error shape
+
+
+async def test_responses_are_nosniff_and_about_has_a_csp(client):
+    health = await client.get("/healthz")
+    about = await client.get("/about")
+    missing = await client.get("/v1/jobs/nope")
+    for response in (health, about, missing):
+        assert response.headers["x-content-type-options"] == "nosniff"
+    assert "default-src 'none'" in about.headers["content-security-policy"]
+
+
+async def test_cors_allows_last_event_id(client):
+    headers = {**preflight(ALLOWED_ORIGIN), "Access-Control-Request-Headers": "last-event-id"}
+    response = await client.options("/v1/jobs/x/events", headers=headers)
+    assert response.status_code == 200
+
+
+async def test_errors_share_one_shape(client, key):
+    missing = (await client.get("/v1/jobs/nope")).json()
+    assert missing == {"error": {"code": "not_found", "message": "unknown job"}}
+    unauthorized = await client.post("/v1/discover", json=BODY)
+    assert unauthorized.json()["error"]["code"] == "unauthorized"
+    assert unauthorized.headers["www-authenticate"] == "Bearer"
+    invalid = (await client.post("/v1/discover", json={**BODY, "seeds": []}, headers=auth(key))).json()
+    assert invalid["error"]["code"] == "validation_error"
+    assert invalid["error"]["details"][0]["location"] == ["body", "seeds"]
+    rejected = (await client.post("/v1/discover", json={**BODY, "seeds": ["ftp://x.com"]}, headers=auth(key))).json()
+    assert rejected["error"]["code"] == "validation_error"
