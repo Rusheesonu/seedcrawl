@@ -10,15 +10,15 @@ CREATE TABLE IF NOT EXISTS api_keys (
 CREATE TABLE IF NOT EXISTS jobs (
     id              text PRIMARY KEY,
     api_key_id      int REFERENCES api_keys (id),
-    looking_for     text,
+    looking_for     text NOT NULL,
     terms           jsonb,
-    seeds           jsonb,
-    mode            text CHECK (mode IN ('priority', 'fifo')),
+    seeds           jsonb NOT NULL,
+    mode            text NOT NULL CHECK (mode IN ('priority', 'fifo')),
     expand_search   bool,
-    budget_pages    int,
-    budget_usd      numeric(10, 4),
-    budget_minutes  int,
-    status          text CHECK (status IN ('queued', 'running', 'done', 'stopped', 'failed')),
+    budget_pages    int NOT NULL,
+    budget_usd      numeric(10, 4) NOT NULL,
+    budget_minutes  int NOT NULL,
+    status          text NOT NULL CHECK (status IN ('queued', 'running', 'done', 'stopped', 'failed')),
     stop_reason     text,
     pages_fetched   int DEFAULT 0,
     usd_spent       numeric(10, 6) DEFAULT 0,
@@ -28,13 +28,13 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 
 CREATE TABLE IF NOT EXISTS domains (
-    job_id             text REFERENCES jobs (id) ON DELETE CASCADE,
+    job_id             text NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
     domain             text,
-    status             text CHECK (status IN (
+    status             text NOT NULL CHECK (status IN (
                            'candidate', 'judging', 'relevant', 'irrelevant',
                            'blocked', 'unreadable', 'error')),
     priority           float,
-    hops               int,
+    hops               int NOT NULL,
     found_from         text,
     evidence           text,
     inlinks_relevant   int DEFAULT 0,
@@ -48,13 +48,13 @@ CREATE TABLE IF NOT EXISTS domains (
 
 CREATE TABLE IF NOT EXISTS frontier (
     id                bigserial PRIMARY KEY,
-    job_id            text REFERENCES jobs (id) ON DELETE CASCADE,
-    url               text,
-    domain            text,
-    kind              text CHECK (kind IN ('seed', 'home', 'expand')),
-    priority          float,
+    job_id            text NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    url               text NOT NULL,
+    domain            text NOT NULL,
+    kind              text NOT NULL CHECK (kind IN ('seed', 'home', 'expand')),
+    priority          float NOT NULL,
     seq               bigserial,
-    state             text CHECK (state IN ('queued', 'leased', 'done', 'failed')),
+    state             text NOT NULL CHECK (state IN ('queued', 'leased', 'done', 'failed')),
     lease_token       uuid,
     lease_expires_at  timestamptz,
     worker_id         text,
@@ -72,8 +72,8 @@ CREATE TABLE IF NOT EXISTS host_clock (
 
 CREATE TABLE IF NOT EXISTS fetch_log (
     id            bigserial PRIMARY KEY,
-    job_id        text REFERENCES jobs (id) ON DELETE CASCADE,
-    url           text,
+    job_id        text NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    url           text NOT NULL,
     worker_id     text,
     lease_token   uuid,
     started_at    timestamptz,
@@ -83,8 +83,8 @@ CREATE TABLE IF NOT EXISTS fetch_log (
 
 CREATE TABLE IF NOT EXISTS events (
     id       bigserial PRIMARY KEY,
-    job_id   text REFERENCES jobs (id) ON DELETE CASCADE,
-    type     text,
+    job_id   text NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    type     text NOT NULL,
     payload  jsonb,
     at       timestamptz DEFAULT now()
 );
