@@ -1,0 +1,43 @@
+# DRAFT: not yet confirmed by Rushikesh
+looking_for: Companies that sell developer tools, APIs or SDKs to software engineers.
+seeds:
+  # The one awesome list: developer-first companies, each entry linking to the vendor.
+  - https://github.com/agamm/awesome-developer-first
+  # Conference sponsor pages: dozens of vendors, each of whose own sites link to partners.
+  - https://events.linuxfoundation.org/kubecon-cloudnativecon-north-america/sponsor-list/
+  - https://devopsdays.org/events/2025-chicago/sponsor
+  - https://devopsdays.org/events/2025-austin/sponsor
+  - https://devopsdays.org/events/2025-amsterdam/sponsor
+  # A server-rendered newsletter issue linking the tools and libraries it covers.
+  - https://javascriptweekly.com/issues/760
+known:
+  - stripe.com
+  - twilio.com
+  - sentry.io
+  - vercel.com
+  - netlify.com
+  - supabase.com
+  - postman.com
+  - datadoghq.com
+  - launchdarkly.com
+  - algolia.com
+  - auth0.com
+  - clerk.com
+  - posthog.com
+  - render.com
+  - railway.com
+  - fly.io
+  - planetscale.com
+  - neon.tech
+  - upstash.com
+  - resend.com
+  - sendgrid.com
+  - mailgun.com
+  - circleci.com
+  - snyk.io
+  - sonarsource.com
+  - codecov.io
+  - cloudinary.com
+  - ably.com
+  - temporal.io
+  - pulumi.com
