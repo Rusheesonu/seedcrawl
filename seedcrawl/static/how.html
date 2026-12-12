@@ -117,7 +117,10 @@
               followed from relevant or list domains, and stop at <span data-fact="max_hops"></span> hops.</dd></div>
           </dl>
           <p>On relevant and list domains I also queue list-like pages (partners, stockists, links, directory), up to
-            <span data-fact="max_pages_per_domain"></span> URLs per domain per crawl, the home page included. In the benchmark the baseline is
+            <span data-fact="max_pages_per_domain"></span> URLs per domain per crawl, the home page included. Such a page
+            gets no anchor credit, and its score is divided by its place among that domain’s URLs: the home page is
+            first, so the first extra page gets half, the next a third. Extra pages of a known site mostly link to
+            domains already found, so they wait behind new candidate home pages. In the benchmark the baseline is
             the same crawler in first-in, first-out order: every priority is stored as zero, so insertion order
             decides.</p>
         </div>

@@ -6,7 +6,7 @@ import pytest
 from seedcrawl import frontier
 from seedcrawl.config import W_INLINK
 from seedcrawl.llm import ToolResult
-from seedcrawl.crawl import PEER_PAGE_MATCH, Source, _enqueue_peers
+from seedcrawl.crawl import Source, _enqueue_peers
 from seedcrawl.frontier import Lease
 from seedcrawl.priority import (
     TermExpansion,
@@ -151,11 +151,7 @@ async def test_expand_terms_failure_carries_the_cost_of_the_call():
 
 def test_expand_priority_divides_by_the_page_position_in_its_domain():
     # The home page is the domain's first URL, so its first extra page is the second.
-    assert [expand_priority(0.6, queued, is_list=False) for queued in (1, 2, 3)] == pytest.approx([0.3, 0.2, 0.15])
-
-
-def test_expand_priority_of_a_list_domain_is_not_reduced():
-    assert [expand_priority(0.6, queued, is_list=True) for queued in (1, 2, 10)] == [0.6, 0.6, 0.6]
+    assert [expand_priority(0.6, queued) for queued in (1, 2, 3)] == pytest.approx([0.3, 0.2, 0.15])
 
 
 def _peer_job(conn, mode):
@@ -173,15 +169,24 @@ def _expand_priorities(conn):
 
 
 @pytest.mark.parametrize("is_list", [False, True])
-def test_queued_extra_pages_are_scored_by_position_unless_a_list(conn, is_list):
+def test_extra_pages_get_no_anchor_credit_and_are_divided_by_position(conn, is_list):
     lease, peers = _peer_job(conn, "priority")
     source = Source("x", [], "relevant", 0.8, is_list, 1)
 
     _enqueue_peers(conn, lease, source, peers)
 
-    full = priority(PEER_PAGE_MATCH, 0.8, 0, 1)
-    expected = [full] * 3 if is_list else [full / 2, full / 3, full / 4]
-    assert _expand_priorities(conn) == pytest.approx(expected)
+    base = priority(0.0, 0.8, 0, 1)
+    assert _expand_priorities(conn) == pytest.approx([base / 2, base / 3, base / 4])
+
+
+def test_first_extra_page_ranks_below_a_home_with_any_anchor_match(conn):
+    lease, peers = _peer_job(conn, "priority")
+    source = Source("x", [], "relevant", 1.0, False, 0)
+
+    _enqueue_peers(conn, lease, source, peers[:1])
+
+    home_found_on_it = priority(0.1, 1.0, 0, 1)
+    assert _expand_priorities(conn)[0] < home_found_on_it
 
 
 def test_fifo_extra_pages_still_store_zero(conn):

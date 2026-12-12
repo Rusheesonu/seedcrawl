@@ -50,9 +50,10 @@ CURVE_EVERY_PAGES = 50
 SIMHASH_MIN_WORDS = 100
 RESULT_WRITE_ATTEMPTS = 3
 DNS_TIMEOUT_SECONDS = 10.0
-# Peer pages are picked because their path or anchor names a list of
-# partners or stockists, so they score as a full anchor match.
-PEER_PAGE_MATCH = 1.0
+# An extra page of a known domain gets no anchor credit: in tuning, such pages
+# mostly linked to domains already found, and list sites' extra pages found no
+# new relevant domain at all.
+PEER_PAGE_MATCH = 0.0
 _UINT64 = (1 << 64) - 1
 
 
@@ -468,8 +469,8 @@ def _count_relevant_inlink(conn: psycopg.Connection, job_id: str, src: str, dst:
 def _enqueue_peers(conn: psycopg.Connection, lease: Lease, source: Source, peers: list[str]) -> None:
     """Queue the domain's list-like pages, up to the per-domain page cap.
 
-    Each page is scored by `expand_priority`, so a known site's later pages
-    rank below fresh candidate domains unless the site is a list.
+    Each page is scored by `expand_priority`, so a known site's extra pages
+    rank below fresh candidate domains.
 
     Leases of one domain never overlap (the frontier holds the host), so this
     count cannot race with another enqueue for the same domain.
@@ -480,7 +481,7 @@ def _enqueue_peers(conn: psycopg.Connection, lease: Lease, source: Source, peers
     peer_priority = priority(PEER_PAGE_MATCH, source.confidence, 0, source.hops)
     queued = used
     for url in peers[: max(0, MAX_PAGES_PER_DOMAIN - used)]:
-        score = expand_priority(peer_priority, queued, source.is_list)
+        score = expand_priority(peer_priority, queued)
         if frontier.enqueue(conn, lease.job_id, url, lease.domain, "expand", score):
             queued += 1
 
