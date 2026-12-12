@@ -1,0 +1,39 @@
+{
+  "command": "python -m bench.run --vertical venues_austin --mode priority --pages 2000 --usd 2 --minutes 30",
+  "git_commit": "928defc5a21c4116ff084d96b39b3fe3f047af61",
+  "git_dirty": false,
+  "started_at": "2026-12-12T22:07:47.252152+00:00",
+  "ended_at": "2026-12-12T22:09:26.932908+00:00",
+  "kills": 0,
+  "daily_usd_cap": "10.00",
+  "tuning_set": false,
+  "vertical": "venues_austin",
+  "mode": "priority",
+  "budget": {
+    "pages": 2000,
+    "usd": "2",
+    "minutes": 30
+  },
+  "workers": 2,
+  "concurrency": 8,
+  "chaos_interval_seconds": null,
+  "model": "claude-haiku-5-5",
+  "prices_usd_per_mtok": {
+    "input": 0.1,
+    "output": 0.5,
+    "cache_write_5m": 0.125,
+    "cache_write_1h": 0.2,
+    "cache_read": 0.01
+  },
+  "crawl": {
+    "host_delay_seconds": 2.0,
+    "max_pages_per_domain": 25,
+    "max_hops": 4,
+    "priority_weights": {
+      "anchor": 0.45,
+      "parent": 0.25,
+      "inlink": 0.2,
+      "hops": 0.1
+    }
+  }
+}
