@@ -1371,6 +1371,7 @@ wheels = [
 name = "seedcrawl"
 version = "0.1.0"
 source = { editable = "." }
+default-groups = ["bench", "dev"]
 dependencies = [
     { name = "anthropic" },
     { name = "fastapi" },

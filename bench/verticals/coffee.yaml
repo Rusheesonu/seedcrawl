@@ -1,0 +1,45 @@
+# DRAFT: not yet confirmed by Rushikesh
+looking_for: Independent specialty coffee roasters that sell whole bean coffee online.
+seeds:
+  # Coffee trade news; the front page links out to dozens of roasters it covers.
+  - https://sprudge.com/
+  # Industry news with roaster and supplier links in stories and sponsor slots.
+  - https://dailycoffeenews.com/
+  # Food awards winners lists; the coffee category links to each winning roaster.
+  - https://goodfoodfdn.org/awards/winners/2026/
+  - https://goodfoodfdn.org/awards/winners/2025/
+  # Festival exhibitor list: roasters next to equipment makers the judge must reject.
+  - https://www.londoncoffeefestival.com/exhibitors
+  # Home brewing reviews that link to roasters and gear makers.
+  - https://coffeegeek.com/
+known:
+  - counterculturecoffee.com
+  - intelligentsia.com
+  - stumptowncoffee.com
+  - bluebottlecoffee.com
+  - onyxcoffeelab.com
+  - vervecoffee.com
+  - georgehowellcoffee.com
+  - heartroasters.com
+  - coavacoffee.com
+  - ritualroasters.com
+  - sightglasscoffee.com
+  - madcapcoffee.com
+  - olympiacoffee.com
+  - blueprintcoffee.com
+  - perccoffee.com
+  - devocion.com
+  - partnerscoffee.com
+  - joecoffeecompany.com
+  - philsebastian.com
+  - squaremilecoffee.com
+  - ozonecoffee.co.uk
+  - origincoffee.co.uk
+  - hasbean.co.uk
+  - colonnacoffee.com
+  - equatorcoffees.com
+  - rubycoffeeroasters.com
+  - sweetbloomcoffee.com
+  - passengercoffee.com
+  - timwendelboe.no
+  - lacabra.dk

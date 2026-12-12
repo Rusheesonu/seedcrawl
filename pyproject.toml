@@ -37,3 +37,6 @@ packages = ["seedcrawl"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.uv]
+default-groups = ["dev", "bench"]

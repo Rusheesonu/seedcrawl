@@ -1,0 +1,45 @@
+# DRAFT: not yet confirmed by Rushikesh
+looking_for: Live music venues in Austin, Texas.
+seeds:
+  # Daily list of Austin shows; every listing links to the venue's own site.
+  - https://austin.showlists.net/
+  # Austin promoter whose show pages name the rooms it books.
+  - https://resoundpresents.com/
+  # Venue sites: each links to the promoters, press and neighbouring rooms around it.
+  - https://mohawkaustin.com/
+  - https://antonesnightclub.com/
+  - https://continentalclub.com/
+  - https://www.chessclubaustin.com/
+  # Encyclopedia page on the Sixth Street entertainment district, with outbound references.
+  - https://en.wikipedia.org/wiki/Sixth_Street_(Austin,_Texas)
+known:
+  - stubbsaustin.com
+  - thesaxonpub.com
+  - elephantroom.com
+  - texashotelvegas.com
+  - thefaroutaustin.com
+  - theholeinthewallaustin.com
+  - flamingocantina.com
+  - scootinnaustin.com
+  - emosaustin.com
+  - empireatx.com
+  - acl-live.com
+  - moodycenteratx.com
+  - paramountaustin.org
+  - cactuscafe.org
+  - theparishaustin.com
+  - radiocoffeeandbeer.com
+  - cheerupcharlies.com
+  - saharalounge.com
+  - skylarklounge.com
+  - brokenspokeaustintx.net
+  - sagebrushtexas.com
+  - thewhitehorseaustin.com
+  - cboys.com
+  - kingdomnightclub.com
+  - concourseproject.com
+  - thelittlelonghornsaloon.com
+  - samstownpointatx.com
+  - thelongcenter.org
+  - gueros.com
+  - swandiveaustin.com
