@@ -48,7 +48,7 @@ def list_domains(
     rows = conn.execute(
         """
         SELECT domain, confidence, reason, found_from, hops, first_seen, COALESCE(is_list, false),
-               count(*) OVER ()
+               COALESCE(inlinks_relevant, 0), count(*) OVER ()
         FROM domains
         WHERE job_id = %s AND hops >= 1 AND status = %s
         ORDER BY first_seen, domain
@@ -58,8 +58,8 @@ def list_domains(
     ).fetchall()
     items = [
         {"domain": domain, "score": score, "reason": reason, "found_from": found_from,
-         "hops": hops, "first_seen": first_seen, "is_list": is_list}
-        for domain, score, reason, found_from, hops, first_seen, is_list, _ in rows
+         "hops": hops, "first_seen": first_seen, "is_list": is_list, "inlinks": inlinks}
+        for domain, score, reason, found_from, hops, first_seen, is_list, inlinks, _ in rows
     ]
     if rows:
         return items, rows[0][-1]

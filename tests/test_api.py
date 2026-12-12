@@ -225,13 +225,13 @@ async def test_unknown_job_is_404(client):
 async def test_job_status_counts_discovered_domains_only(client, conn):
     job_id = make_job(conn)
     for i, status in enumerate(["relevant", "relevant", "irrelevant", "blocked", "unreadable",
-                                "candidate", "judging"]):
+                                "error", "candidate", "judging"]):
         add_domain(conn, job_id, f"d{i}.com", status)
     conn.execute("UPDATE jobs SET pages_fetched = 7, usd_spent = 0.012 WHERE id = %s", (job_id,))
     body = (await client.get(f"/v1/jobs/{job_id}")).json()
     assert body["counters"] == {
         "pages_fetched": 7, "candidates": 2, "relevant": 2,
-        "irrelevant": 1, "blocked": 1, "unreadable": 1,
+        "irrelevant": 1, "blocked": 1, "unreadable": 1, "error": 1,
     }
     assert body["usd_spent"] == "0.012000"
     assert body["budget"] == {"pages": 100, "usd": "1.0000", "minutes": 5}
@@ -265,9 +265,17 @@ async def test_domains_lists_relevant_discoveries_only(client, conn):
     assert [item["domain"] for item in body["items"]] == ["b.com", "a.com"]
     assert body["items"][0] == {
         "domain": "b.com", "score": 0.9, "reason": "sells beans", "found_from": "lanternhq.com",
-        "hops": 1, "first_seen": body["items"][0]["first_seen"], "is_list": True,
+        "hops": 1, "first_seen": body["items"][0]["first_seen"], "is_list": True, "inlinks": 0,
     }
     assert body["total"] == 2
+
+
+async def test_domains_carry_relevant_inlinks(client, conn):
+    job_id = make_job(conn)
+    add_domain(conn, job_id, "a.com")
+    conn.execute("UPDATE domains SET inlinks_relevant = 3 WHERE domain = 'a.com'")
+    (item,) = (await client.get(f"/v1/jobs/{job_id}/domains")).json()["items"]
+    assert item["inlinks"] == 3
 
 
 async def test_domains_status_filter(client, conn):

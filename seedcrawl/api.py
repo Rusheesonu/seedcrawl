@@ -197,6 +197,7 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
             "irrelevant": counts.get("irrelevant", 0),
             "blocked": counts.get("blocked", 0),
             "unreadable": counts.get("unreadable", 0),
+            "error": counts.get("error", 0),
         }
         curve = queries.curve_points(conn, job_id)
         if job["status"] in queries.FINISHED:
