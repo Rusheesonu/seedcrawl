@@ -4,19 +4,25 @@
 
 Creates the job straight in the bench database (--database-url, else
 BENCH_DATABASE_URL, else postgresql:///seedcrawl_bench; created with the
-schema if missing), starts `python -m seedcrawl.worker` on that database, waits until the job has settled, stops
-the workers and writes bench/results/<YYYY-MM-DD>/<vertical>-<mode>/:
-job.json, run.json, domains.jsonl, curve.jsonl, events.jsonl,
-fetch_log.jsonl, frontier.jsonl and the workers' log. `chaos` is a priority
-job crawled with the worker supervisor's --chaos kills. Runs one job at a
-time and refuses to start if the database has another job queued or running.
+schema if missing), starts `python -m seedcrawl.worker` on that database,
+waits until the job has settled, stops the workers and writes
+bench/results/<YYYY-MM-DD>/<vertical>-<mode>/: job.json, run.json,
+domains.jsonl, curve.jsonl, events.jsonl, fetch_log.jsonl, frontier.jsonl and
+the workers' log. `chaos` is a priority job crawled with the worker
+supervisor's --chaos kills.
+
+Runs one job at a time. Refuses to start if the database has another job
+queued or running, if the job's usd budget could push today's spend past the
+daily cap, or if the git tree has uncommitted changes (unless --allow-dirty).
 """
 
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -30,6 +36,8 @@ from psycopg.rows import dict_row
 
 from seedcrawl import config
 from seedcrawl.budget import stop_job
+from seedcrawl.config import Settings
+from seedcrawl.crawl import CrawlSettings
 from seedcrawl.db import apply_schema, connect
 from seedcrawl.jobs import Budget, create_job
 from seedcrawl.worker import DEFAULT_CHAOS_INTERVAL_SECONDS, DEFAULT_CONCURRENCY
@@ -44,8 +52,12 @@ POLL_SECONDS = 2.0
 # finish or expire before the job settles.
 SETTLE_MARGIN_SECONDS = 600
 STOP_TIMEOUT_SECONDS = 60
-KILL_LINE = "chaos: sent SIGKILL to worker process"
 WORKER_LOG = "workers.log"
+# A supervisor log line for one chaos kill (format from seedcrawl.worker.configure_logging).
+KILL_LINE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d{3} \d+ seedcrawl\.worker WARNING "
+    r"chaos: sent SIGKILL to worker process \d+$"
+)
 
 DUMPS = {
     "domains.jsonl": """
@@ -73,36 +85,60 @@ class BenchError(RuntimeError):
     pass
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None) -> Path:
     args = _parse(argv)
     vertical = load_vertical(args.vertical)
+    commit, dirty = git_state()
+    if dirty and not args.allow_dirty:
+        raise BenchError("the git tree has uncommitted changes; commit them or pass --allow-dirty")
     started = datetime.now(UTC)
     out_dir = RESULTS_DIR / started.strftime("%Y-%m-%d") / f"{args.vertical}-{args.mode}"
     if out_dir.exists():
         raise BenchError(f"{out_dir} already exists")
+    partial = out_dir.with_name(f".{out_dir.name}.partial")
+    cap = daily_cap()
 
     ensure_database(args.database_url)
     with connect(args.database_url) as conn:
         _refuse_if_busy(conn)
+        _refuse_if_over_cap(conn, Decimal(args.usd), cap)
         job_id = create_job(
             conn, None, vertical["seeds"], vertical["looking_for"],
             Budget(args.pages, Decimal(args.usd), args.minutes),
             mode="fifo" if args.mode == "fifo" else "priority",
         )
         print(f"job {job_id}: {args.vertical} {args.mode}, writing to {out_dir}", flush=True)
-        out_dir.mkdir(parents=True)
-        log_path = out_dir / WORKER_LOG
-        workers = _start_workers(args, log_path)
+        workers = None
         try:
-            _wait_until_settled(conn, job_id, workers, args.minutes * 60 + SETTLE_MARGIN_SECONDS)
+            shutil.rmtree(partial, ignore_errors=True)
+            partial.mkdir(parents=True)
+            workers = _start_workers(args, partial / WORKER_LOG)
+            _wait_until_settled(conn, job_id, workers, settle_timeout(args))
+            time.sleep(CrawlSettings().janitor_interval)
         except BaseException:
             stop_job(conn, job_id, "stopped", "bench_aborted")
             raise
         finally:
-            _stop_workers(workers)
-        meta = _run_meta(args, argv, started, count_kills(log_path.read_text()))
-        dump_job(conn, job_id, out_dir, meta)
+            if workers is not None:
+                _stop_workers(workers)
+        job_window = _job_window(conn, job_id)
+        log = scrub_log((partial / WORKER_LOG).read_text())
+        (partial / WORKER_LOG).write_text(log)
+        meta = {
+            "command": " ".join(["python -m bench.run", *(sys.argv[1:] if argv is None else argv)]),
+            "git_commit": commit,
+            "git_dirty": dirty,
+            "started_at": started.isoformat(),
+            "ended_at": datetime.now(UTC).isoformat(),
+            "kills": count_kills(log, *job_window),
+            "daily_usd_cap": str(cap),
+            "tuning_set": bool(vertical.get("tuning_set")),
+            **_settings(args),
+        }
+        dump_job(conn, job_id, partial, meta)
+    partial.rename(out_dir)
     print(f"done: {out_dir}")
+    return out_dir
 
 
 def _parse(argv: list[str] | None) -> argparse.Namespace:
@@ -118,7 +154,42 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--database-url", default=os.environ.get("BENCH_DATABASE_URL", DEFAULT_DATABASE_URL)
     )
+    parser.add_argument("--allow-dirty", action="store_true", help="run even with uncommitted changes")
     return parser.parse_args(argv)
+
+
+def git_state() -> tuple[str, bool | None]:
+    """The commit and whether tracked files have uncommitted changes.
+
+    Best effort: if git cannot answer, the run goes ahead and both are
+    recorded as unknown.
+    """
+    try:
+        commit = _git("rev-parse", "HEAD")
+        dirty = bool(_git("status", "--porcelain", "--untracked-files=no"))
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown", None
+    return commit, dirty
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=REPO_DIR, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def daily_cap() -> Decimal:
+    return Settings().daily_usd_cap
+
+
+def settle_timeout(args: argparse.Namespace) -> float:
+    return args.minutes * 60 + SETTLE_MARGIN_SECONDS
+
+
+def worker_command(args: argparse.Namespace) -> list[str]:
+    command = [sys.executable, "-m", "seedcrawl.worker",
+               "--workers", str(args.workers), "--concurrency", str(args.concurrency)]
+    if args.mode == "chaos":
+        command += ["--chaos", "--chaos-interval", str(args.chaos_interval)]
+    return command
 
 
 def ensure_database(url: str) -> None:
@@ -140,14 +211,19 @@ def _refuse_if_busy(conn: psycopg.Connection) -> None:
         raise BenchError(f"{busy} job(s) already queued or running in this database; runs go one at a time")
 
 
+def _refuse_if_over_cap(conn: psycopg.Connection, usd: Decimal, cap: Decimal) -> None:
+    """A run stopped by the daily cap would measure the cap, not the crawler."""
+    spent = conn.execute(
+        "SELECT COALESCE((SELECT usd FROM spend_daily WHERE day = (now() AT TIME ZONE 'utc')::date), 0)"
+    ).fetchone()[0]
+    if spent + usd > cap:
+        raise BenchError(f"today's spend {spent} plus this run's ${usd} would pass the daily cap of ${cap}")
+
+
 def _start_workers(args: argparse.Namespace, log_path: Path) -> subprocess.Popen:
-    command = [sys.executable, "-m", "seedcrawl.worker",
-               "--workers", str(args.workers), "--concurrency", str(args.concurrency)]
-    if args.mode == "chaos":
-        command += ["--chaos", "--chaos-interval", str(args.chaos_interval)]
     with log_path.open("w") as log:
         return subprocess.Popen(
-            command, cwd=REPO_DIR, env={**os.environ, "DATABASE_URL": args.database_url},
+            worker_command(args), cwd=REPO_DIR, env={**os.environ, "DATABASE_URL": args.database_url},
             stdout=log, stderr=subprocess.STDOUT,
         )
 
@@ -178,24 +254,59 @@ def _stop_workers(workers: subprocess.Popen) -> None:
         workers.wait()
 
 
-def count_kills(log: str) -> int:
-    return sum(KILL_LINE in line for line in log.splitlines())
+def _job_window(conn: psycopg.Connection, job_id: str) -> tuple[datetime | None, datetime | None]:
+    return conn.execute(
+        "SELECT started_at, COALESCE(settled_at, finished_at) FROM jobs WHERE id = %s", (job_id,)
+    ).fetchone()
 
 
-def _run_meta(args: argparse.Namespace, argv: list[str] | None, started: datetime, kills: int) -> dict:
+def count_kills(log: str, start: datetime | None, end: datetime | None) -> int:
+    """Chaos kills the supervisor logged while the job ran (start to settle).
+
+    Log times are local wall-clock times; the window is timezone-aware.
+    Whole seconds are compared, so the window is widened to whole seconds.
+    """
+    if start is None or end is None:
+        return 0
+    first, last = start.replace(microsecond=0), end.replace(microsecond=0)
+    kills = 0
+    for line in log.splitlines():
+        match = KILL_LINE.match(line)
+        if match and first <= datetime.fromisoformat(match.group(1)).astimezone() <= last:
+            kills += 1
+    return kills
+
+
+def scrub_log(log: str) -> str:
+    """Take the machine's hostname and home directory out of a log before it is committed."""
+    return log.replace(str(Path.home()), "~").replace(socket.gethostname(), "host")
+
+
+def worker_labels(fetch_log: list[dict]) -> list[dict]:
+    """Replace worker ids (hostname-pid-loop) with stable labels (worker-N-loop).
+
+    N numbers worker processes in the order they first appear.
+    """
+    processes: dict[str, int] = {}
+    labelled = []
+    for row in fetch_log:
+        worker_id = row.get("worker_id")
+        if worker_id:
+            process, _, loop = worker_id.rpartition("-")
+            number = processes.setdefault(process, len(processes) + 1)
+            row = {**row, "worker_id": f"worker-{number}-{loop}"}
+        labelled.append(row)
+    return labelled
+
+
+def _settings(args: argparse.Namespace) -> dict:
     return {
-        "command": " ".join(["python -m bench.run", *(sys.argv[1:] if argv is None else argv)]),
-        "git_commit": _git("rev-parse", "HEAD"),
-        "git_dirty": bool(_git("status", "--porcelain", "--untracked-files=no")),
-        "started_at": started.isoformat(),
-        "ended_at": datetime.now(UTC).isoformat(),
         "vertical": args.vertical,
         "mode": args.mode,
         "budget": {"pages": args.pages, "usd": args.usd, "minutes": args.minutes},
         "workers": args.workers,
         "concurrency": args.concurrency,
         "chaos_interval_seconds": args.chaos_interval if args.mode == "chaos" else None,
-        "kills": kills,
         "model": config.JUDGE_MODEL,
         "prices_usd_per_mtok": {
             "input": config.HAIKU_INPUT_USD_PER_MTOK,
@@ -214,10 +325,6 @@ def _run_meta(args: argparse.Namespace, argv: list[str] | None, started: datetim
     }
 
 
-def _git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=REPO_DIR, capture_output=True, text=True, check=True).stdout.strip()
-
-
 def dump_job(conn: psycopg.Connection, job_id: str, out_dir: Path, meta: dict) -> None:
     """Write the job row, its raw rows and the run's metadata to out_dir."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -234,6 +341,8 @@ def dump_job(conn: psycopg.Connection, job_id: str, out_dir: Path, meta: dict) -
         (out_dir / "job.json").write_text(_json(job, indent=2) + "\n")
         for filename, query in DUMPS.items():
             rows = cur.execute(query, (job_id,)).fetchall()
+            if filename == "fetch_log.jsonl":
+                rows = worker_labels(rows)
             (out_dir / filename).write_text("".join(_json(row) + "\n" for row in rows))
     (out_dir / "run.json").write_text(_json(meta, indent=2) + "\n")
 

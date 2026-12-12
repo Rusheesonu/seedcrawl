@@ -2,73 +2,88 @@ import json
 
 import pytest
 
+from bench.metrics import precision
 from bench.report import write_report
 from tests.bench_helpers import domain, job_row, write_run
 
 START = "2026-12-14T10:00:00+00:00"
+SEED = "https://seed.com/"
+TUNED = {"tuning_set": True}
 CRAWLED = [
-    domain("seed.com", "relevant", 0, "seed"),
-    domain("a.com", "relevant", 1, "roaster", "https://seed.com/"),
-    domain("b.com", "relevant", 2, "roaster", "https://a.com/"),
-    domain("c.com", "irrelevant", 1, "grinder maker"),
-    domain("d.com", "unreadable", 1, "too short"),
-    domain("e.com", "relevant", 1, "roaster"),
+    domain("seed.com", "relevant", 0),
+    domain("a.com", "relevant", 1, SEED),
+    domain("b.com", "relevant", 2, "https://a.com/"),
+    domain("c.com", "irrelevant", 1, SEED),
+    domain("d.com", "unreadable", 1, SEED),
+    domain("e.com", "relevant", 1, "https://seed.com/more"),
 ]
+SAMPLE_HEADER = "domain,found_from,url,job_id,correct\n"
 
 
 def judged(name: str) -> dict:
     return {"type": "domain_judged", "payload": {"domain": name, "status": "relevant"}}
 
 
-def fetch(url: str, token: str | None, committed: bool) -> dict:
+def fetch(url: str, token: str | None = None, committed: bool = False) -> dict:
     return {"url": url, "lease_token": token, "committed": committed}
 
 
-def row(url: str, state: str, attempts: int, token: str | None = None) -> dict:
-    return {"url": url, "state": state, "attempts": attempts, "lease_token": token}
+def row(url: str, state: str, attempts: int, token: str | None = None, kind: str = "expand") -> dict:
+    domain_name = url.split("/")[2]
+    return {"url": url, "domain": domain_name, "kind": kind, "state": state, "attempts": attempts,
+            "lease_token": token}
 
 
-@pytest.fixture
-def bench(tmp_path):
-    results, verticals, precision = tmp_path / "results", tmp_path / "verticals", tmp_path / "precision"
+def write_bench(tmp_path):
+    results, verticals, precision_dir = tmp_path / "results", tmp_path / "verticals", tmp_path / "precision"
     verticals.mkdir()
-    precision.mkdir()
-    (verticals / "coffee.yaml").write_text("known:\n  - a.com\n  - c.com\n  - seed.com\n  - z.com\n")
+    precision_dir.mkdir()
+    known = ["a.com", "b.com", "c.com", "seed.com", "y.com", "z.com"]
+    (verticals / "coffee.yaml").write_text("known:\n" + "".join(f"  - {d}\n" for d in known))
     (verticals / "devtools.yaml").write_text("known:\n  - x.dev\n")
-    (precision / "precision_coffee.csv").write_text(
-        "domain,reason,found_from,url,correct\n"
-        "a.com,roaster,,https://a.com/,y\n"
-        "b.com,roaster,,https://b.com/,n\n"
-        "e.com,roaster,,https://e.com/,unreadable\n"
-        "f.com,roaster,,https://f.com/,\n"
-        "g.com,roaster,,https://g.com/,Yes\n"
+    (precision_dir / "precision_coffee.csv").write_text(
+        SAMPLE_HEADER
+        + "a.com,,https://a.com/,job-cp,y\n"
+        + "b.com,,https://b.com/,job-cp,n\n"
+        + "e.com,,https://e.com/,job-cp,unreadable\n"
+        + "f.com,,https://f.com/,job-cp,\n"
+        + "g.com,,https://g.com/,job-cp,Yes\n"
     )
+    (precision_dir / "precision_devtools.csv").write_text(SAMPLE_HEADER + "y.dev,,https://y.dev/,old-job,y\n")
 
     write_run(results, "2026-12-13", "coffee-priority",
               job=job_row(9, "9", START, "2026-12-14T11:00:00+00:00", "budget_usd"), domains=[])
     write_run(
         results, "2026-12-14", "coffee-priority",
-        job=job_row(400, "0.5000", START, "2026-12-14T10:12:34+00:00", "budget_pages"),
+        job=job_row(400, "0.5000", START, "2026-12-14T10:12:34+00:00", "budget_pages", job_id="job-cp", seeds=[SEED]),
         domains=CRAWLED,
         curve=[{"pages": 50, "relevant": 1}, {"pages": 100, "relevant": 2}],
-        meta={"workers": 2, "concurrency": 8, "git_commit": "abc123", "model": "claude-haiku-5-5"},
+        fetch_log=[fetch("https://a.com/"), fetch("https://a.com/"), fetch(SEED)],
+        meta={**TUNED, "workers": 2, "concurrency": 8, "git_commit": "abc123", "git_dirty": False,
+              "model": "claude-haiku-5-5"},
     )
     write_run(
         results, "2026-12-14", "coffee-fifo",
-        job=job_row(400, "0.4", START, "2026-12-14T10:05:00+00:00", "budget_pages"),
-        domains=CRAWLED[:2] + [domain("c.com", "irrelevant", 1)],
+        job=job_row(400, "0.4", START, "2026-12-14T10:05:00+00:00", "budget_pages", job_id="job-cf", seeds=[SEED]),
+        domains=CRAWLED[:2] + [domain("c.com", "irrelevant", 1, SEED)],
         curve=[{"pages": 50, "relevant": 0}],
+        meta=TUNED,
     )
     write_run(
         results, "2026-12-14", "devtools-priority",
-        job=job_row(100, "0.1", START, "2026-12-14T10:00:59+00:00", "budget_usd", settled=False),
-        domains=[domain("gh.com", "relevant", 0, "seed"), domain("y.dev", "irrelevant", 1)],
+        job=job_row(100, "0.1", START, "2026-12-14T10:00:59+00:00", "budget_usd", settled=False, job_id="job-dp"),
+        domains=[domain("gh.com", "relevant", 0), domain("y.dev", "irrelevant", 1)],
+    )
+    write_run(
+        results, "2026-12-14", "venues-priority",
+        job=job_row(10, "0.01", START, "2026-12-14T10:01:00+00:00", "frontier_empty", job_id="job-vp"),
+        domains=[domain("v.com", "relevant", 1)],
     )
     write_run(
         results, "2026-12-14", "coffee-chaos",
-        job=job_row(200, "0.2", START, "2026-12-14T10:10:00+00:00", "budget_pages"),
-        domains=CRAWLED[:2],
-        meta={"kills": 4},
+        job=job_row(200, "0.2", START, "2026-12-14T10:10:00+00:00", "budget_pages", job_id="job-cc", seeds=[SEED]),
+        domains=CRAWLED[:2] + [domain("j.com", "error", 1, SEED), domain("m.com", "error", 1, SEED)],
+        meta={**TUNED, "kills": 4},
         frontier=[
             row("https://u1.com/", "done", 2, "T1"),
             row("https://u2.com/", "failed", 3),
@@ -76,8 +91,10 @@ def bench(tmp_path):
             row("https://u4.com/", "cancelled", 1),
             row("https://u5.com/", "cancelled", 0),
             row("https://u6.com/", "queued", 0),
-            row("https://h.com/", "done", 1, "T7"),
+            row("https://h.com/", "done", 1, "T7", kind="home"),
             row("https://u8.com/", "done", 2, "T8b"),
+            row("https://j.com/", "failed", 3, kind="home"),
+            row("https://m.com/", "failed", 10, kind="home"),
         ],
         fetch_log=[
             fetch("https://u1.com/", "T0", False),
@@ -92,8 +109,13 @@ def bench(tmp_path):
         events=[judged("h.com"), judged("h.com"), judged("k.com"), {"type": "curve", "payload": {}}],
     )
     out = tmp_path / "out"
-    write_report(results, verticals, precision, out)
+    write_report(results, verticals, precision_dir, out)
     return out
+
+
+@pytest.fixture
+def bench(tmp_path):
+    return write_bench(tmp_path)
 
 
 def table_row(markdown: str, section: str, *first_cells: str) -> list[str]:
@@ -107,56 +129,84 @@ def table_row(markdown: str, section: str, *first_cells: str) -> list[str]:
 def test_discovery_rows_use_the_latest_run_and_exact_cells(bench):
     markdown = (bench / "RESULTS.md").read_text()
 
-    assert table_row(markdown, "Discovery", "coffee", "priority") == [
-        "coffee", "priority", "2026-12-14", "400", "3", "7.5", "67% (n=3)", "1/3 (33%)",
-        "$0.1667", "133.3", "12m 34s", "budget_pages",
+    assert table_row(markdown, "Discovery", "coffee (tuning set)", "priority") == [
+        "coffee (tuning set)", "priority", "2026-12-14", "400", "3", "2", "1", "7.5", "67% (n=3)",
+        "2/5 (40%)", "1/3 (33%)", "$0.1667", "133.3", "1", "12m 34s", "budget_pages",
     ]
-    assert table_row(markdown, "Discovery", "coffee", "fifo") == [
-        "coffee", "fifo", "2026-12-14", "400", "1", "2.5", "not sampled", "1/3 (33%)",
-        "$0.4000", "400.0", "5m 00s", "budget_pages",
+    assert table_row(markdown, "Discovery", "coffee (tuning set)", "fifo") == [
+        "coffee (tuning set)", "fifo", "2026-12-14", "400", "1", "1", "0", "2.5", "not sampled",
+        "1/5 (20%)", "0/3 (0%)", "$0.4000", "400.0", "0", "5m 00s", "budget_pages",
     ]
 
 
-def test_unchecked_precision_and_unsettled_job_are_said_plainly(bench):
+def test_unchecked_foreign_and_unsettled_cases_are_said_plainly(bench):
     markdown = (bench / "RESULTS.md").read_text()
 
     assert table_row(markdown, "Discovery", "devtools", "priority") == [
-        "devtools", "priority", "2026-12-14", "100", "0", "0.0", "not checked yet", "0/1 (0%)",
-        "n/a", "n/a", "0m 59s", "budget_usd (not settled)",
+        "devtools", "priority", "2026-12-14", "100", "0", "0", "0", "0.0", "sample from another run",
+        "0/1 (0%)", "0/1 (0%)", "n/a", "n/a", "0", "0m 59s", "budget_usd (not settled)",
+    ]
+    assert table_row(markdown, "Discovery", "venues", "priority")[8:11] == [
+        "not checked yet", "no known domains", "no known domains",
     ]
 
 
-def test_chaos_row(bench):
+def test_chaos_row_puts_each_unfinished_row_in_one_column(bench):
     markdown = (bench / "RESULTS.md").read_text()
 
     assert table_row(markdown, "Chaos", "coffee") == [
-        "coffee", "4", "2 (failed 1, queued 1)", "1", "1", "1", "3",
+        "coffee", "4", "2 (failed 1, queued 1)", "1", "1", "1", "1", "1", "3",
     ]
+
+
+def test_settings_row_shows_commit_and_whether_the_tree_was_clean(bench):
+    markdown = (bench / "RESULTS.md").read_text()
+
+    assert table_row(markdown, "Run settings", "coffee", "priority") == [
+        "coffee", "priority", "abc123", "no", "2", "8", "claude-haiku-5-5",
+    ]
+    assert table_row(markdown, "Run settings", "devtools", "priority")[2:4] == ["unknown", "unknown"]
 
 
 def test_report_states_how_it_was_made(bench):
     markdown = (bench / "RESULTS.md").read_text()
 
-    assert "Priority weights were tuned on coffee only" in markdown
+    assert "I tuned the priority weights on coffee only" in markdown
     assert "robots.txt" in markdown
     assert chr(0x2014) not in markdown, "no em dashes in published copy"
+
+
+def test_tuning_note_needs_a_run_that_says_so(tmp_path):
+    results = tmp_path / "results"
+    write_run(results, "2026-12-14", "devtools-fifo",
+              job=job_row(1, "0", START, START, "done"), domains=[])
+
+    write_report(results, tmp_path / "verticals", tmp_path / "precision", tmp_path / "out")
+
+    assert "tuned" not in (tmp_path / "out" / "RESULTS.md").read_text()
 
 
 def test_results_json_carries_the_same_numbers(bench):
     data = json.loads((bench / "results.json").read_text())
 
     coffee = next(r for r in data["runs"] if (r["vertical"], r["mode"]) == ("coffee", "priority"))
-    assert coffee["pages"] == 400
-    assert coffee["relevant"] == 3
+    assert coffee["tuning_set"] is True
+    assert coffee["job_id"] == "job-cp"
+    assert (coffee["pages"], coffee["relevant"]) == (400, 3)
+    assert (coffee["relevant_hop_1"], coffee["relevant_hop_2_plus"]) == (2, 1)
     assert coffee["precision"] == {"correct": 2, "checked": 3}
-    assert coffee["recall"] == {"found": 1, "known": 3}
+    assert coffee["recall"] == {"found": 2, "known": 5}
+    assert coffee["recall_beyond_seed_pages"] == {"found": 1, "known": 3}
     assert coffee["usd"] == "0.5000"
+    assert coffee["repeat_requests"] == 1
     assert coffee["wall_seconds"] == 754
     devtools = next(r for r in data["runs"] if r["vertical"] == "devtools")
     assert devtools["precision"] is None
+    assert devtools["precision_status"] == "sample from another run"
     assert data["chaos"] == [{
         "vertical": "coffee", "date": "2026-12-14", "kills": 4, "lost_urls": 2,
-        "lost_by_state": {"failed": 1, "queued": 1}, "cancelled_by_stop": 1,
+        "lost_by_state": {"failed": 1, "queued": 1}, "judged_errors": 1,
+        "failed_after_repeated_kills": 1, "cancelled_after_stop": 1,
         "duplicate_committed_fetches": 1, "duplicate_verdicts": 1, "repeat_requests": 3,
     }]
     assert data["curves"]["coffee"]["priority"] == [[0, 0], [50, 1], [100, 2], [400, 3]]
@@ -167,10 +217,8 @@ def test_curves_png_is_written(bench):
 
 
 def test_unclear_precision_value_is_an_error(tmp_path):
-    from bench.metrics import precision
-
     sample = tmp_path / "precision_coffee.csv"
-    sample.write_text("domain,reason,found_from,url,correct\na.com,,,,maybe\n")
+    sample.write_text(SAMPLE_HEADER + "a.com,,,job-1,maybe\n")
 
     with pytest.raises(ValueError, match="maybe"):
-        precision(sample)
+        precision(sample, "job-1")

@@ -13,12 +13,17 @@ from decimal import Decimal
 from pathlib import Path
 
 from bench.runs import Run, discovered_relevant
+from seedcrawl.frontier import MAX_REAP_ATTEMPTS
 
 CORRECT = {"y", "yes", "1", "true"}
 WRONG = {"n", "no", "0", "false"}
 # A site that could not be read when checked by hand; left out, like the
 # crawler's own unreadable verdicts.
 UNREADABLE = {"unreadable"}
+
+
+class OtherRunSample(ValueError):
+    """The precision sample was drawn from a different job than the one reported."""
 
 
 @dataclass(frozen=True)
@@ -37,11 +42,15 @@ class Recall:
 class Quality:
     pages: int
     relevant: int
+    relevant_hop_1: int
+    relevant_hop_2_plus: int
     usd: Decimal
     wall_seconds: float | None
     stop_reason: str | None
     settled: bool
     recall: Recall
+    recall_beyond_seed_pages: Recall
+    repeat_requests: int
 
     @property
     def relevant_per_1000_pages(self) -> float | None:
@@ -61,7 +70,9 @@ class Chaos:
     kills: int | None
     lost_urls: int
     lost_by_state: dict[str, int]
-    cancelled_by_stop: int
+    judged_errors: int
+    failed_after_repeated_kills: int
+    cancelled_after_stop: int
     duplicate_committed_fetches: int
     duplicate_verdicts: int
     repeat_requests: int
@@ -69,40 +80,52 @@ class Chaos:
 
 def quality(run: Run, known: list[str]) -> Quality:
     job = run.job
+    relevant = discovered_relevant(run)
     return Quality(
         pages=job["pages_fetched"] or 0,
-        relevant=len(discovered_relevant(run)),
+        relevant=len(relevant),
+        relevant_hop_1=sum(1 for d in relevant if d["hops"] == 1),
+        relevant_hop_2_plus=sum(1 for d in relevant if d["hops"] >= 2),
         usd=Decimal(str(job["usd_spent"] or 0)),
         wall_seconds=_seconds_between(job.get("started_at"), job.get("finished_at")),
         stop_reason=job.get("stop_reason"),
         settled=job.get("settled_at") is not None,
         recall=recall(run, known),
+        recall_beyond_seed_pages=recall(run, known, beyond_seed_pages=True),
+        repeat_requests=repeat_requests(run),
     )
 
 
-def recall(run: Run, known: list[str]) -> Recall:
+def recall(run: Run, known: list[str], beyond_seed_pages: bool = False) -> Recall:
     """Share of the known list the crawl found and judged relevant.
 
-    Known domains that are also seed domains of this job are left out: a
-    seed is not a discovery.
+    Known domains that are seed domains of this job are left out: a seed is
+    not a discovery. With beyond_seed_pages, so are known domains first found
+    on a seed page itself, which shows what the crawl found past its seeds.
     """
-    seeds = {d["domain"] for d in run.domains if d["hops"] == 0}
-    targets = set(known) - seeds
+    seed_domains = {d["domain"] for d in run.domains if d["hops"] == 0}
+    targets = set(known) - seed_domains
+    if beyond_seed_pages:
+        seed_urls = set(run.job.get("seeds") or [])
+        targets -= {d["domain"] for d in run.domains if d.get("found_from") in seed_urls}
     found = targets & {d["domain"] for d in discovered_relevant(run)}
     return Recall(found=len(found), known=len(targets))
 
 
-def precision(csv_path: Path) -> Precision | None:
+def precision(csv_path: Path, job_id: str) -> Precision | None:
     """Hand-checked precision from a filled sample, or None if nothing is checked yet.
 
     Blank `correct` cells are unchecked and unreadable sites are excluded;
     any other value that is not a clear yes or no is an error, not a guess.
+    Raises OtherRunSample if the sample was drawn from another job.
     """
     if not csv_path.is_file():
         return None
     correct = checked = 0
     with csv_path.open(newline="") as rows:
         for row in csv.DictReader(rows):
+            if row.get("job_id") != job_id:
+                raise OtherRunSample(f"{csv_path} was drawn from job {row.get('job_id')!r}, not {job_id!r}")
             value = (row.get("correct") or "").strip().lower()
             if not value or value in UNREADABLE:
                 continue
@@ -114,17 +137,34 @@ def precision(csv_path: Path) -> Precision | None:
 
 
 def chaos(run: Run) -> Chaos:
-    lost = Counter(
-        row["state"] for row in run.frontier
-        if row["attempts"] >= 1 and row["state"] not in ("done", "cancelled")
-    )
+    """Sort every frontier row that was leased but did not end done.
+
+    Rows cancelled once the job had stopped, rows that failed after being
+    reaped MAX_REAP_ATTEMPTS times, and homepage rows whose domain was given
+    an error verdict are each counted on their own. Every other such row,
+    including rows left queued in a stopped job, is lost.
+    """
+    status = {d["domain"]: d["status"] for d in run.domains}
+    counts: Counter = Counter()
+    lost: Counter = Counter()
+    for row in run.frontier:
+        if row["attempts"] < 1 or row["state"] == "done":
+            continue
+        if row["state"] == "cancelled":
+            counts["cancelled"] += 1
+        elif row["state"] == "failed" and row["attempts"] >= MAX_REAP_ATTEMPTS:
+            counts["killed"] += 1
+        elif row["state"] == "failed" and row["kind"] == "home" and status.get(row["domain"]) == "error":
+            counts["judged"] += 1
+        else:
+            lost[row["state"]] += 1
     return Chaos(
         kills=run.meta.get("kills"),
         lost_urls=sum(lost.values()),
         lost_by_state=dict(sorted(lost.items())),
-        cancelled_by_stop=sum(
-            1 for row in run.frontier if row["attempts"] >= 1 and row["state"] == "cancelled"
-        ),
+        judged_errors=counts["judged"],
+        failed_after_repeated_kills=counts["killed"],
+        cancelled_after_stop=counts["cancelled"],
         duplicate_committed_fetches=duplicate_committed_fetches(run),
         duplicate_verdicts=duplicate_verdicts(run),
         repeat_requests=repeat_requests(run),

@@ -1371,7 +1371,6 @@ wheels = [
 name = "seedcrawl"
 version = "0.1.0"
 source = { editable = "." }
-default-groups = ["bench", "dev"]
 dependencies = [
     { name = "anthropic" },
     { name = "fastapi" },
@@ -1385,13 +1384,11 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
-bench = [
-    { name = "matplotlib" },
-    { name = "pyyaml" },
-]
 dev = [
+    { name = "matplotlib" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "pyyaml" },
     { name = "respx" },
 ]
 
@@ -1409,13 +1406,11 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-bench = [
-    { name = "matplotlib", specifier = ">=3.11.2" },
-    { name = "pyyaml", specifier = ">=6.0.4" },
-]
 dev = [
+    { name = "matplotlib", specifier = ">=3.11.2" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-asyncio", specifier = ">=1.5.0" },
+    { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "respx", specifier = ">=0.23.1" },
 ]
 

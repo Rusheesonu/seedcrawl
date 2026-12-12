@@ -70,7 +70,9 @@ def latest_runs(results_dir: Path) -> dict[tuple[str, str], Path]:
     if not results_dir.is_dir():
         return latest
     for day in sorted(p for p in results_dir.iterdir() if p.is_dir()):
-        for run_dir in sorted(p for p in day.iterdir() if (p / "job.json").is_file()):
+        # Unfinished runs are written to a hidden folder and renamed when complete.
+        finished = (p for p in day.iterdir() if not p.name.startswith(".") and (p / "job.json").is_file())
+        for run_dir in sorted(finished):
             latest[split_run_name(run_dir.name)] = run_dir
     return latest
 

@@ -1,18 +1,15 @@
 # DRAFT: not yet confirmed by Rushikesh
 looking_for: Companies that sell developer tools, APIs or SDKs to software engineers.
 seeds:
-  # Long list of developer services with free tiers, each linking to its site.
-  - https://github.com/ripienaar/free-for-dev
-  # Curated list of developer-first companies.
+  # The one awesome list: developer-first companies, each entry linking to the vendor.
   - https://github.com/agamm/awesome-developer-first
-  # Billing and payments APIs and the companies behind them.
-  - https://github.com/kdeldycke/awesome-billing
-  # Static analysis tools, commercial ones alongside open source projects.
-  - https://github.com/analysis-tools-dev/static-analysis
-  # Site reliability resources: monitoring and incident tooling vendors among articles.
-  - https://github.com/dastergon/awesome-sre
-  # Directory of OpenAPI tooling.
-  - https://openapi.tools/
+  # Conference sponsor pages: dozens of vendors, each of whose own sites link to partners.
+  - https://events.linuxfoundation.org/kubecon-cloudnativecon-north-america/sponsor-list/
+  - https://devopsdays.org/events/2025-chicago/sponsor
+  - https://devopsdays.org/events/2025-austin/sponsor
+  - https://devopsdays.org/events/2025-amsterdam/sponsor
+  # A server-rendered newsletter issue linking the tools and libraries it covers.
+  - https://javascriptweekly.com/issues/760
 known:
   - stripe.com
   - twilio.com

@@ -32,8 +32,19 @@ def write_run(
     return path
 
 
-def job_row(pages: int, usd: str, start: str, end: str, stop_reason: str, settled: bool = True) -> dict:
+def job_row(
+    pages: int,
+    usd: str,
+    start: str,
+    end: str,
+    stop_reason: str,
+    settled: bool = True,
+    job_id: str = "job-1",
+    seeds: list[str] = (),
+) -> dict:
     return {
+        "id": job_id,
+        "seeds": list(seeds),
         "pages_fetched": pages,
         "usd_spent": usd,
         "started_at": start,
@@ -43,5 +54,5 @@ def job_row(pages: int, usd: str, start: str, end: str, stop_reason: str, settle
     }
 
 
-def domain(name: str, status: str, hops: int, reason: str = "", found_from: str | None = None) -> dict:
+def domain(name: str, status: str, hops: int, found_from: str | None = None, reason: str = "") -> dict:
     return {"domain": name, "status": status, "hops": hops, "reason": reason, "found_from": found_from}

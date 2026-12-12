@@ -13,7 +13,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from bench.metrics import Precision, Quality, chaos, precision, quality
+from bench.metrics import OtherRunSample, Precision, Quality, chaos, precision, quality
 from bench.runs import (
     BENCH_DIR,
     MODES,
@@ -29,46 +29,59 @@ from bench.runs import (
 from bench.sample import SAMPLE_SEED
 
 SAMPLED_MODE = "priority"
-TUNED_ON = "coffee"
+NOT_CHECKED = "not checked yet"
+NOT_SAMPLED = "not sampled"
+OTHER_RUN = "sample from another run"
 
 DISCOVERY_HEADER = [
-    "Vertical", "Mode", "Run", "Pages", "Relevant found", "Relevant per 1,000 pages", "Precision",
-    "Recall (known list)", "$ per relevant", "Pages per relevant", "Wall time", "Stopped by",
+    "Vertical", "Mode", "Run", "Pages", "Relevant found", "At hop 1", "At hop 2+",
+    "Relevant per 1,000 pages", "Precision", "Recall, all known", "Recall, known not on a seed page",
+    "$ per relevant", "Pages per relevant", "Repeat HTTP requests", "Wall time", "Stopped by",
 ]
 CHAOS_HEADER = [
-    "Vertical", "Worker kills", "Lost URLs", "Leased, then cancelled by the stop",
-    "Duplicate committed fetches", "Duplicate verdicts", "Repeat HTTP requests",
+    "Vertical", "Worker kills", "Lost URLs", "Judged errors", "Failed after repeated kills",
+    "Cancelled after the stop", "Duplicate committed fetches", "Duplicate verdicts", "Repeat HTTP requests",
 ]
-SETTINGS_HEADER = ["Vertical", "Mode", "Git commit", "Worker processes", "Lease loops each", "Judge model"]
+SETTINGS_HEADER = [
+    "Vertical", "Mode", "Git commit", "Uncommitted changes", "Worker processes", "Lease loops each", "Judge model",
+]
 
 NOTES = f"""\
-## How these numbers are made
+## How I made these numbers
 
-- Every run is one job created by `bench/run.py` and crawled by `python -m seedcrawl.worker` on a
-  local Postgres. Its raw rows are in `bench/results/<date>/<vertical>-<mode>/`. This file is
-  written by `bench/report.py` from those files and is not edited by hand.
-- Priority weights were tuned on {TUNED_ON} only. The other verticals did not influence them.
+- I run each benchmark as one job, created by `bench/run.py` and crawled by
+  `python -m seedcrawl.worker` on a local Postgres. The raw rows of every run are in
+  `bench/results/<date>/<vertical>-<mode>/`. `bench/report.py` writes this file from those
+  rows; I do not edit it by hand.
 - `fifo` is the same crawler with the same judge, block list, caps and "only relevant domains
   expand" rule; the only difference is first-in-first-out frontier order instead of priority.
   `chaos` is a priority job run while the worker supervisor SIGKILLs a random worker process
   at a fixed interval.
 - Relevant found counts domains the crawl discovered and the judge marked relevant. Seed
-  domains never count. Pages and spend are the job's totals once it settled, so work still in
-  flight when the job stopped is included. A job marked "not settled" was dumped before that.
-- Precision is checked by hand on the live site, on a random sample (seed {SAMPLE_SEED}) of relevant
-  domains from the priority run, and reported as checked, with n. Sites that could not be
-  read are left out. "not checked yet" means no answers are filled in; "not sampled" means no
-  sample is drawn for that mode.
+  domains never count. Hop 1 domains were linked from a seed domain's pages; hop 2+ domains
+  were reached through other discovered domains. Pages and spend are the job's totals once it
+  settled, so work still in flight when the job stopped is included. A job marked "not
+  settled" was dumped before that.
+- I check precision by hand on the live site, on a random sample (seed {SAMPLE_SEED}) of
+  relevant domains from the priority run, and report it as checked, with n. Sites I could not
+  read are left out. "{NOT_CHECKED}" means no answers are filled in, "{NOT_SAMPLED}" means I
+  draw no sample for that mode, and "{OTHER_RUN}" means the sample belongs to an older run.
 - Recall is the share of a hand-made list of known relevant domains (`known:` in
   `bench/verticals/<vertical>.yaml`) that the crawl found and judged relevant. Known domains
-  that are seeds of the job are left out of the list.
-- Chaos: lost URLs are frontier rows that were leased at least once and did not end `done`,
-  leaving out rows cancelled because the job had already stopped (shown in their own column).
-  Duplicate committed fetches are URLs whose fetch was committed by more than one lease.
-  Duplicate verdicts are domains with more than one verdict event. Repeat HTTP requests are
-  page requests beyond the first for each URL. Leases cannot rule those out after a worker is
-  killed or stalls, so they are counted, not claimed as zero. Repeat-request counts cover page
+  that are seeds of the job are left out. The second recall column also leaves out known
+  domains first found on a seed page itself, so it shows what the crawl found beyond its
+  seeds. A domain linked from both a seed page and another page counts as found on whichever
+  page the crawl read first.
+- Repeat HTTP requests are page requests beyond the first for each URL. They cover page
   fetches only; robots.txt requests and redirect hops are not logged.
+- Chaos: every frontier row that was leased at least once and did not end `done` is in
+  exactly one column. Cancelled after the stop: the job had already stopped. Failed after
+  repeated kills: reaped until the attempt limit. Judged errors: a homepage that kept failing,
+  whose domain got an error verdict. Lost URLs: all the others, including rows left queued in
+  a stopped job. Duplicate committed fetches are URLs whose fetch was committed by more than
+  one lease; duplicate verdicts are domains with more than one verdict event. Leases cannot
+  rule out repeat requests after a worker is killed or stalls, so I count them rather than
+  claim zero.
 """
 
 
@@ -81,7 +94,6 @@ def write_report(
     runs = [load_run(path) for _, path in sorted(latest_runs(results_dir).items(), key=_run_order)]
     known = {vertical: _known(vertical, verticals_dir) for vertical in {run.vertical for run in runs}}
     discovery = [_discovery(run, known[run.vertical], precision_dir) for run in runs]
-    rows = [data for data, _ in discovery]
     chaos_rows = [{"vertical": run.vertical, "date": run.date, **asdict(chaos(run))}
                   for run in runs if run.mode == "chaos"]
     curves = {run.vertical: {} for run in runs}
@@ -89,8 +101,9 @@ def write_report(
         curves[run.vertical][run.mode] = curve_points(run)
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "RESULTS.md").write_text(_markdown(runs, [cells for _, cells in discovery], chaos_rows))
-    data = {"runs": rows, "chaos": chaos_rows, "curves": curves}
+    markdown = _markdown(runs, [cells for _, cells in discovery], chaos_rows)
+    (out_dir / "RESULTS.md").write_text(markdown)
+    data = {"runs": [data for data, _ in discovery], "chaos": chaos_rows, "curves": curves}
     (out_dir / "results.json").write_text(json.dumps(data, indent=2, default=str) + "\n")
     plot_curves(curves, out_dir / "curves.png")
 
@@ -105,59 +118,79 @@ def _known(vertical: str, verticals_dir: Path) -> list[str]:
     return (load_vertical(vertical, verticals_dir).get("known") or []) if path.is_file() else []
 
 
+def _precision(run: Run, precision_dir: Path) -> tuple[Precision | None, str]:
+    """The run's checked precision, if any, and the table cell for it."""
+    if run.mode != SAMPLED_MODE:
+        return None, NOT_SAMPLED
+    try:
+        checked = precision(precision_dir / f"precision_{run.vertical}.csv", run.job["id"])
+    except OtherRunSample:
+        return None, OTHER_RUN
+    if checked is None:
+        return None, NOT_CHECKED
+    return checked, f"{checked.correct / checked.checked:.0%} (n={checked.checked})"
+
+
 def _discovery(run: Run, known: list[str], precision_dir: Path) -> tuple[dict, list[str]]:
     """One run's discovery numbers as data, and as table cells."""
     q = quality(run, known)
-    checked = precision(precision_dir / f"precision_{run.vertical}.csv") if run.mode == SAMPLED_MODE else None
+    checked, precision_cell = _precision(run, precision_dir)
     data = {
         "vertical": run.vertical,
+        "tuning_set": bool(run.meta.get("tuning_set")),
         "mode": run.mode,
         "date": run.date,
+        "job_id": run.job.get("id"),
         "pages": q.pages,
         "relevant": q.relevant,
+        "relevant_hop_1": q.relevant_hop_1,
+        "relevant_hop_2_plus": q.relevant_hop_2_plus,
         "relevant_per_1000_pages": q.relevant_per_1000_pages,
         "precision": asdict(checked) if checked else None,
+        "precision_status": "checked" if checked else precision_cell,
         "recall": asdict(q.recall),
+        "recall_beyond_seed_pages": asdict(q.recall_beyond_seed_pages),
         "usd": str(q.usd),
         "usd_per_relevant": None if q.usd_per_relevant is None else str(q.usd_per_relevant),
         "pages_per_relevant": q.pages_per_relevant,
+        "repeat_requests": q.repeat_requests,
         "wall_seconds": q.wall_seconds,
         "stop_reason": q.stop_reason,
         "settled": q.settled,
     }
-    return data, _discovery_cells(run, q, checked)
+    return data, _discovery_cells(run, q, precision_cell)
 
 
-def _discovery_cells(run: Run, q: Quality, checked: Precision | None) -> list[str]:
+def _vertical_cell(run: Run) -> str:
+    return f"{run.vertical} (tuning set)" if run.meta.get("tuning_set") else run.vertical
+
+
+def _discovery_cells(run: Run, q: Quality, precision_cell: str) -> list[str]:
     stopped = q.stop_reason or "n/a"
     return [
-        run.vertical,
+        _vertical_cell(run),
         run.mode,
         run.date,
         f"{q.pages:,}",
         f"{q.relevant:,}",
+        f"{q.relevant_hop_1:,}",
+        f"{q.relevant_hop_2_plus:,}",
         _number(q.relevant_per_1000_pages, "{:.1f}"),
-        _precision_cell(run.mode, checked),
-        _recall_cell(q),
+        precision_cell,
+        _recall_cell(q.recall),
+        _recall_cell(q.recall_beyond_seed_pages),
         _number(q.usd_per_relevant, "${:.4f}"),
         _number(q.pages_per_relevant, "{:.1f}"),
+        f"{q.repeat_requests:,}",
         _duration(q.wall_seconds),
         stopped if q.settled else f"{stopped} (not settled)",
     ]
 
 
-def _precision_cell(mode: str, checked: Precision | None) -> str:
-    if mode != SAMPLED_MODE:
-        return "not sampled"
-    if checked is None:
-        return "not checked yet"
-    return f"{checked.correct / checked.checked:.0%} (n={checked.checked})"
-
-
-def _recall_cell(q: Quality) -> str:
-    if not q.recall.known:
-        return "no known list"
-    return f"{q.recall.found}/{q.recall.known} ({q.recall.found / q.recall.known:.0%})"
+def _recall_cell(recall) -> str:
+    if not recall.known:
+        return "no known domains"
+    return f"{recall.found}/{recall.known} ({recall.found / recall.known:.0%})"
 
 
 def _chaos_cells(row: dict) -> list[str]:
@@ -168,7 +201,9 @@ def _chaos_cells(row: dict) -> list[str]:
         row["vertical"],
         "n/a" if row["kills"] is None else str(row["kills"]),
         lost,
-        str(row["cancelled_by_stop"]),
+        str(row["judged_errors"]),
+        str(row["failed_after_repeated_kills"]),
+        str(row["cancelled_after_stop"]),
         str(row["duplicate_committed_fetches"]),
         str(row["duplicate_verdicts"]),
         str(row["repeat_requests"]),
@@ -177,9 +212,21 @@ def _chaos_cells(row: dict) -> list[str]:
 
 def _settings_cells(run: Run) -> list[str]:
     meta = run.meta
-    return [run.vertical, run.mode] + [
-        str(meta.get(key, "n/a")) for key in ("git_commit", "workers", "concurrency", "model")
+    dirty = {True: "yes", False: "no"}.get(meta.get("git_dirty"), "unknown")
+    return [run.vertical, run.mode, str(meta.get("git_commit", "unknown")), dirty] + [
+        str(meta.get(key, "n/a")) for key in ("workers", "concurrency", "model")
     ]
+
+
+def _tuning_note(runs: list[Run]) -> str:
+    tuned = sorted({run.vertical for run in runs if run.meta.get("tuning_set")})
+    if not tuned:
+        return ""
+    names = ", ".join(tuned)
+    return (
+        f"I tuned the priority weights on {names} only, so {names} is the tuning set; "
+        "the other verticals played no part in choosing them.\n"
+    )
 
 
 def _number(value, fmt: str) -> str:
@@ -202,6 +249,7 @@ def _table(header: list[str], rows: list[list[str]]) -> str:
 def _markdown(runs: list[Run], discovery_cells: list[list[str]], chaos_rows: list[dict]) -> str:
     parts = [
         "# Benchmark results\n",
+        _tuning_note(runs),
         "## Discovery\n",
         _table(DISCOVERY_HEADER, discovery_cells) if discovery_cells else "No runs yet.\n",
         "## Chaos\n",
@@ -211,7 +259,7 @@ def _markdown(runs: list[Run], discovery_cells: list[list[str]], chaos_rows: lis
         "![Relevant domains found against pages fetched](curves.png)\n",
         NOTES,
     ]
-    return "\n".join(parts)
+    return "\n".join(part for part in parts if part)
 
 
 def curve_points(run: Run) -> list[list[int]]:

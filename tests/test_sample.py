@@ -9,11 +9,11 @@ START = "2026-12-14T10:00:00+00:00"
 
 
 def priority_run(results, count: int) -> None:
-    domains = [domain("seed.com", "relevant", 0, "seed")]
-    domains += [domain(f"r{i:03d}.com", "relevant", 1 + i % 3, f"reason {i}", "https://seed.com/") for i in range(count)]
+    domains = [domain("seed.com", "relevant", 0)]
+    domains += [domain(f"r{i:03d}.com", "relevant", 1 + i % 3, "https://seed.com/") for i in range(count)]
     domains += [domain("no.com", "irrelevant", 1), domain("gone.com", "unreadable", 1)]
     frontier = [{"url": "https://www.r000.com/", "domain": "r000.com", "kind": "home"}]
-    write_run(results, "2026-12-14", "coffee-priority", job=job_row(1, "0", START, START, "done"),
+    write_run(results, "2026-12-14", "coffee-priority", job=job_row(1, "0", START, START, "done", job_id="job-7"),
               domains=domains, frontier=frontier)
 
 
@@ -33,7 +33,7 @@ def test_sample_is_deterministic_and_holds_only_discovered_relevant_domains(tmp_
     assert len(rows) == 100
     assert len({r["domain"] for r in rows}) == 100
     assert all(r["domain"].startswith("r") for r in rows)
-    assert list(rows[0]) == ["domain", "reason", "found_from", "url", "correct"]
+    assert list(rows[0]) == ["domain", "found_from", "url", "job_id", "correct"]
     assert all(r["correct"] == "" for r in rows)
 
 
@@ -45,7 +45,7 @@ def test_small_runs_are_sampled_whole_with_their_home_urls(tmp_path):
     assert [r["domain"] for r in rows] == ["r000.com", "r001.com", "r002.com"]
     assert rows[0]["url"] == "https://www.r000.com/"
     assert rows[1]["url"] == "https://r001.com/"
-    assert rows[1]["reason"] == "reason 1"
+    assert rows[1]["job_id"] == "job-7"
     assert rows[1]["found_from"] == "https://seed.com/"
 
 

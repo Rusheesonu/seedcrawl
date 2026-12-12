@@ -12,6 +12,8 @@ seeds:
   - https://www.chessclubaustin.com/
   # Encyclopedia page on the Sixth Street entertainment district, with outbound references.
   - https://en.wikipedia.org/wiki/Sixth_Street_(Austin,_Texas)
+  # Austin Music Awards page: local music businesses and rooms among its sponsors and links.
+  - https://www.austinchronicle.com/austin-music-awards/
 known:
   - stubbsaustin.com
   - thesaxonpub.com

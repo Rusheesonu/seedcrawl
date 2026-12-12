@@ -20,8 +20,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "respx>=0.23.1",
-]
-bench = [
+    # Benchmark harness (bench/): reading verticals and plotting curves.
     "matplotlib>=3.11.2",
     "pyyaml>=6.0.4",
 ]
@@ -37,6 +36,3 @@ packages = ["seedcrawl"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["."]
-
-[tool.uv]
-default-groups = ["dev", "bench"]
