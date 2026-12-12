@@ -13,7 +13,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from bench.metrics import OtherRunSample, Precision, Quality, chaos, precision, quality
+from bench.metrics import KnownTargets, OtherRunSample, Precision, Quality, chaos, known_targets, precision, quality
 from bench.runs import (
     BENCH_DIR,
     MODES,
@@ -27,6 +27,7 @@ from bench.runs import (
     load_vertical,
 )
 from bench.sample import SAMPLE_SEED
+from bench.seed_links import load_seed_links
 
 SAMPLED_MODE = "priority"
 NOT_CHECKED = "not checked yet"
@@ -43,7 +44,8 @@ CHAOS_HEADER = [
     "Cancelled after the stop", "Duplicate committed fetches", "Duplicate verdicts", "Repeat HTTP requests",
 ]
 SETTINGS_HEADER = [
-    "Vertical", "Mode", "Git commit", "Uncommitted changes", "Worker processes", "Lease loops each", "Judge model",
+    "Vertical", "Mode", "Git commit", "Uncommitted changes", "Budget (pages / $ / minutes)",
+    "Chaos interval", "Worker processes", "Lease loops each", "Judge model",
 ]
 
 NOTES = f"""\
@@ -68,10 +70,10 @@ NOTES = f"""\
   draw no sample for that mode, and "{OTHER_RUN}" means the sample belongs to an older run.
 - Recall is the share of a hand-made list of known relevant domains (`known:` in
   `bench/verticals/<vertical>.yaml`) that the crawl found and judged relevant. Known domains
-  that are seeds of the job are left out. The second recall column also leaves out known
-  domains first found on a seed page itself, so it shows what the crawl found beyond its
-  seeds. A domain linked from both a seed page and another page counts as found on whichever
-  page the crawl read first.
+  that are seed domains are left out. The second recall column also leaves out every known
+  domain a seed page links to, as recorded once per vertical by `bench/seed_links.py` in
+  `bench/verticals/<vertical>.seed_links.json`, so it shows what the crawl found beyond its
+  seeds. Both denominators are the same for every run of a vertical.
 - Pages counts page fetches only, so it undercounts HTTP requests: robots.txt requests and
   redirect hops are not in it. Wall time runs from the job's start to the moment it stopped;
   it leaves out the settle tail while in-flight leases finish, which pages and spend include.
@@ -98,8 +100,8 @@ def write_report(
     out_dir: Path = BENCH_DIR,
 ) -> None:
     runs = [load_run(path) for _, path in sorted(latest_runs(results_dir).items(), key=_run_order)]
-    known = {vertical: _known(vertical, verticals_dir) for vertical in {run.vertical for run in runs}}
-    discovery = [_discovery(run, known[run.vertical], precision_dir) for run in runs]
+    targets = {vertical: _targets(vertical, verticals_dir) for vertical in {run.vertical for run in runs}}
+    discovery = [_discovery(run, targets[run.vertical], precision_dir) for run in runs]
     chaos_rows = [{"vertical": run.vertical, "date": run.date, **asdict(chaos(run))}
                   for run in runs if run.mode == "chaos"]
     curves = {run.vertical: {} for run in runs}
@@ -107,7 +109,7 @@ def write_report(
         curves[run.vertical][run.mode] = curve_points(run)
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    markdown = _markdown(runs, [cells for _, cells in discovery], chaos_rows)
+    markdown = _markdown(runs, [cells for _, cells in discovery], chaos_rows, targets)
     (out_dir / "RESULTS.md").write_text(markdown)
     data = {"runs": [data for data, _ in discovery], "chaos": chaos_rows, "curves": curves}
     (out_dir / "results.json").write_text(json.dumps(data, indent=2, default=str) + "\n")
@@ -119,9 +121,10 @@ def _run_order(item):
     return vertical, MODES.index(mode)
 
 
-def _known(vertical: str, verticals_dir: Path) -> list[str]:
+def _targets(vertical: str, verticals_dir: Path) -> KnownTargets:
     path = verticals_dir / f"{vertical}.yaml"
-    return (load_vertical(vertical, verticals_dir).get("known") or []) if path.is_file() else []
+    spec = load_vertical(vertical, verticals_dir) if path.is_file() else {}
+    return known_targets(spec, load_seed_links(vertical, verticals_dir))
 
 
 def _precision(run: Run, precision_dir: Path) -> tuple[Precision | None, str]:
@@ -137,9 +140,9 @@ def _precision(run: Run, precision_dir: Path) -> tuple[Precision | None, str]:
     return checked, f"{checked.correct / checked.checked:.0%} (n={checked.checked})"
 
 
-def _discovery(run: Run, known: list[str], precision_dir: Path) -> tuple[dict, list[str]]:
+def _discovery(run: Run, targets: KnownTargets, precision_dir: Path) -> tuple[dict, list[str]]:
     """One run's discovery numbers as data, and as table cells."""
-    q = quality(run, known)
+    q = quality(run, targets)
     checked, precision_cell = _precision(run, precision_dir)
     data = {
         "vertical": run.vertical,
@@ -155,7 +158,7 @@ def _discovery(run: Run, known: list[str], precision_dir: Path) -> tuple[dict, l
         "precision": asdict(checked) if checked else None,
         "precision_status": "checked" if checked else precision_cell,
         "recall": asdict(q.recall),
-        "recall_beyond_seed_pages": asdict(q.recall_beyond_seed_pages),
+        "recall_beyond_seed_pages": q.recall_beyond_seed_pages and asdict(q.recall_beyond_seed_pages),
         "usd": str(q.usd),
         "usd_per_relevant": None if q.usd_per_relevant is None else str(q.usd_per_relevant),
         "pages_per_relevant": q.pages_per_relevant,
@@ -194,6 +197,8 @@ def _discovery_cells(run: Run, q: Quality, precision_cell: str) -> list[str]:
 
 
 def _recall_cell(recall) -> str:
+    if recall is None:
+        return "seed links not recorded"
     if not recall.known:
         return "no known domains"
     return f"{recall.found}/{recall.known} ({recall.found / recall.known:.0%})"
@@ -219,9 +224,44 @@ def _chaos_cells(row: dict) -> list[str]:
 def _settings_cells(run: Run) -> list[str]:
     meta = run.meta
     dirty = {True: "yes", False: "no"}.get(meta.get("git_dirty"), "unknown")
-    return [run.vertical, run.mode, str(meta.get("git_commit", "unknown")), dirty] + [
-        str(meta.get(key, "n/a")) for key in ("workers", "concurrency", "model")
+    interval = meta.get("chaos_interval_seconds")
+    return [
+        run.vertical,
+        run.mode,
+        str(meta.get("git_commit", "unknown")),
+        dirty,
+        _budget(meta),
+        "n/a" if interval is None else f"{interval:g}s",
+    ] + [str(meta.get(key, "n/a")) for key in ("workers", "concurrency", "model")]
+
+
+def _budget(meta: dict) -> str:
+    budget = meta.get("budget")
+    if not budget:
+        return "unknown"
+    return f"{budget['pages']:,} / ${budget['usd']} / {budget['minutes']}"
+
+
+def _settings_warnings(runs: list[Run]) -> str:
+    """One line per vertical whose runs differ in code or budget, so are not like for like."""
+    lines = []
+    for vertical in sorted({run.vertical for run in runs}):
+        group = [run for run in runs if run.vertical == vertical]
+        commits = {str(run.meta.get("git_commit", "unknown")) for run in group}
+        budgets = {_budget(run.meta) for run in group}
+        differ = [label for label, values in (("git commit", commits), ("budget", budgets)) if len(values) > 1]
+        if differ:
+            lines.append(f"Warning: the {vertical} runs differ in {' and '.join(differ)}, so they do not compare like for like.\n")
+    return "\n".join(lines)
+
+
+def _seed_link_lines(targets: dict[str, KnownTargets]) -> str:
+    lines = [
+        f"- {vertical}: {t.linked_from_seed_pages} of {t.known} known domains are linked from a seed page.\n"
+        for vertical, t in sorted(targets.items())
+        if t.linked_from_seed_pages is not None
     ]
+    return "".join(lines)
 
 
 def _tuning_note(runs: list[Run]) -> str:
@@ -252,16 +292,20 @@ def _table(header: list[str], rows: list[list[str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _markdown(runs: list[Run], discovery_cells: list[list[str]], chaos_rows: list[dict]) -> str:
+def _markdown(
+    runs: list[Run], discovery_cells: list[list[str]], chaos_rows: list[dict], targets: dict[str, KnownTargets]
+) -> str:
     parts = [
         "# Benchmark results\n",
         _tuning_note(runs),
         "## Discovery\n",
         _table(DISCOVERY_HEADER, discovery_cells) if discovery_cells else "No runs yet.\n",
+        _seed_link_lines(targets),
         "## Chaos\n",
         _table(CHAOS_HEADER, [_chaos_cells(row) for row in chaos_rows]) if chaos_rows else "No chaos run yet.\n",
         "## Run settings\n",
         _table(SETTINGS_HEADER, [_settings_cells(run) for run in runs]) if runs else "No runs yet.\n",
+        _settings_warnings(runs),
         "![Relevant domains found against pages fetched](curves.png)\n",
         NOTES,
     ]

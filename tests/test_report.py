@@ -39,7 +39,12 @@ def write_bench(tmp_path):
     verticals.mkdir()
     precision_dir.mkdir()
     known = ["a.com", "b.com", "c.com", "seed.com", "y.com", "z.com"]
-    (verticals / "coffee.yaml").write_text("known:\n" + "".join(f"  - {d}\n" for d in known))
+    (verticals / "coffee.yaml").write_text(
+        f"seeds:\n  - {SEED}\nknown:\n" + "".join(f"  - {d}\n" for d in known)
+    )
+    (verticals / "coffee.seed_links.json").write_text(json.dumps(
+        {"pages": [{"url": SEED, "status": 200, "domains": ["a.com", "c.com", "other.com"]}]}
+    ))
     (verticals / "devtools.yaml").write_text("known:\n  - x.dev\n")
     (precision_dir / "precision_coffee.csv").write_text(
         SAMPLE_HEADER
@@ -60,7 +65,7 @@ def write_bench(tmp_path):
         curve=[{"pages": 50, "relevant": 1}, {"pages": 100, "relevant": 2}],
         fetch_log=[fetch("https://a.com/"), fetch("https://a.com/"), fetch(SEED)],
         meta={**TUNED, "workers": 2, "concurrency": 8, "git_commit": "abc123", "git_dirty": False,
-              "model": "claude-haiku-5-5"},
+              "model": "claude-haiku-5-5", "budget": {"pages": 2000, "usd": "2", "minutes": 30}},
     )
     write_run(
         results, "2026-12-14", "coffee-fifo",
@@ -83,7 +88,7 @@ def write_bench(tmp_path):
         results, "2026-12-14", "coffee-chaos",
         job=job_row(200, "0.2", START, "2026-12-14T10:10:00+00:00", "budget_pages", job_id="job-cc", seeds=[SEED]),
         domains=CRAWLED[:2] + [domain("j.com", "error", 1, SEED), domain("m.com", "error", 1, SEED)],
-        meta={**TUNED, "kills": 4},
+        meta={**TUNED, "kills": 4, "chaos_interval_seconds": 20.0},
         frontier=[
             row("https://u1.com/", "done", 2, "T1"),
             row("https://u2.com/", "failed", 3),
@@ -144,10 +149,10 @@ def test_unchecked_foreign_and_unsettled_cases_are_said_plainly(bench):
 
     assert table_row(markdown, "Discovery", "devtools", "priority") == [
         "devtools", "priority", "2026-12-14", "100", "0", "0", "0", "0.0", "sample from another run",
-        "0/1 (0%)", "0/1 (0%)", "n/a", "n/a", "0", "0m 59s", "budget_usd (not settled)",
+        "0/1 (0%)", "seed links not recorded", "n/a", "n/a", "0", "0m 59s", "budget_usd (not settled)",
     ]
     assert table_row(markdown, "Discovery", "venues", "priority")[8:11] == [
-        "not checked yet", "no known domains", "no known domains",
+        "not checked yet", "no known domains", "seed links not recorded",
     ]
 
 
@@ -163,9 +168,36 @@ def test_settings_row_shows_commit_and_whether_the_tree_was_clean(bench):
     markdown = (bench / "RESULTS.md").read_text()
 
     assert table_row(markdown, "Run settings", "coffee", "priority") == [
-        "coffee", "priority", "abc123", "no", "2", "8", "claude-haiku-5-5",
+        "coffee", "priority", "abc123", "no", "2,000 / $2 / 30", "n/a", "2", "8", "claude-haiku-5-5",
     ]
-    assert table_row(markdown, "Run settings", "devtools", "priority")[2:4] == ["unknown", "unknown"]
+    assert table_row(markdown, "Run settings", "coffee", "chaos")[5] == "20s"
+    assert table_row(markdown, "Run settings", "devtools", "priority")[2:5] == ["unknown", "unknown", "unknown"]
+
+
+def test_runs_that_differ_in_code_or_budget_are_flagged(bench):
+    markdown = (bench / "RESULTS.md").read_text()
+
+    assert "Warning: the coffee runs differ in git commit and budget" in markdown
+    assert "the devtools runs" not in markdown
+
+
+def test_seed_page_overlap_is_stated_once_per_vertical(bench):
+    markdown = (bench / "RESULTS.md").read_text()
+
+    assert "- coffee: 2 of 6 known domains are linked from a seed page." in markdown
+    assert "- devtools:" not in markdown
+
+
+def test_seed_links_recorded_for_other_seeds_are_refused(tmp_path):
+    verticals = tmp_path / "verticals"
+    verticals.mkdir()
+    (verticals / "coffee.yaml").write_text("seeds:\n  - https://new.com/\nknown:\n  - a.com\n")
+    (verticals / "coffee.seed_links.json").write_text(json.dumps({"pages": [{"url": SEED, "domains": []}]}))
+    write_run(tmp_path / "results", "2026-12-14", "coffee-fifo",
+              job=job_row(1, "0", START, START, "done"), domains=[])
+
+    with pytest.raises(ValueError, match="seed_links.py"):
+        write_report(tmp_path / "results", verticals, tmp_path / "precision", tmp_path / "out")
 
 
 def test_report_states_how_it_was_made(bench):

@@ -1,6 +1,9 @@
 import json
+import os
+import signal
 import subprocess
 import sys
+import time
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -8,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import bench.run as bench_run
-from bench.metrics import chaos, quality
+from bench.metrics import Recall, chaos, known_targets, quality
 from bench.run import BenchError, count_kills, dump_job, git_state, scrub_log, worker_labels
 from bench.runs import load_run
 from seedcrawl import frontier
@@ -17,7 +20,7 @@ from seedcrawl.db import emit_event
 from seedcrawl.jobs import Budget, create_job
 
 TEST_DB = Settings(_env_file=None).test_database_url
-KILL = "{} 4242 seedcrawl.worker WARNING chaos: sent SIGKILL to worker process 101"
+KILL = "{} 4242 __main__ WARNING chaos: sent SIGKILL to worker process 101"
 
 SETTLE_THEN_WAIT = """
 import os, time, psycopg
@@ -26,7 +29,7 @@ with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
         "UPDATE jobs SET status = 'done', stop_reason = 'frontier_empty', started_at = now(),"
         " finished_at = now(), settled_at = now()"
     )
-print("2020-01-01 00:00:00,000 1 seedcrawl.worker WARNING chaos: sent SIGKILL to worker process 2")
+print("2020-01-01 00:00:00,000 1 __main__ WARNING chaos: sent SIGKILL to worker process 2")
 print(os.path.expanduser("~") + "/somewhere", flush=True)
 time.sleep(60)
 """
@@ -58,9 +61,10 @@ def test_dump_writes_every_raw_file_the_report_reads(conn, tmp_path):
     run = load_run(out)
 
     assert run.job["id"] == job_id
-    assert quality(run, ["roaster.com"]).relevant == 1
-    assert quality(run, ["roaster.com"]).recall_beyond_seed_pages.known == 0
-    assert quality(run, ["roaster.com"]).wall_seconds == 90
+    targets = known_targets({"seeds": ["https://seed.com/list"], "known": ["roaster.com", "seed.com"]}, None)
+    assert quality(run, targets).relevant == 1
+    assert quality(run, targets).recall == Recall(found=1, known=1)
+    assert quality(run, targets).wall_seconds == 90
     assert run.curve == [{"pages": 50, "relevant": 1, "at": run.curve[0]["at"]}]
     assert [(row["kind"], row["domain"]) for row in run.frontier] == [("seed", "seed.com")]
     assert run.fetch_log[0]["worker_id"] == "worker-1-3"
@@ -76,12 +80,32 @@ def test_count_kills_counts_only_supervisor_lines_inside_the_job_window():
         KILL.format("2026-12-14 10:00:00,700"),
         KILL.format("2026-12-14 10:04:59,000"),
         "2026-12-14 10:01:00,000 4242 seedcrawl.crawl INFO saw 'chaos: sent SIGKILL to worker process 5'",
+        "x 2026-12-14 10:01:00,000 4242 __main__ WARNING chaos: sent SIGKILL to worker process 5",
         KILL.format("2026-12-14 10:05:01,000"),
         "2026-12-14 10:02:00,000 4242 seedcrawl.worker WARNING worker process 101 exited with code -9",
     ])
 
     assert count_kills(log, start, end) == 2
     assert count_kills(log, None, end) == 0
+
+
+def test_count_kills_reads_a_real_chaos_supervisor_log(conn, tmp_path):
+    """Run the real supervisor with chaos on a private database with no jobs, then count its kills."""
+    env = {**os.environ, "DATABASE_URL": TEST_DB, "ANTHROPIC_API_KEY": "dummy-key-for-tests"}
+    start = datetime.now().astimezone()
+    supervisor = subprocess.Popen(
+        [sys.executable, "-m", "seedcrawl.worker", "--workers", "1", "--concurrency", "1",
+         "--chaos", "--chaos-interval", "1"],
+        cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    time.sleep(4.5)
+    supervisor.send_signal(signal.SIGTERM)
+    log, _ = supervisor.communicate(timeout=60)
+    end = datetime.now().astimezone()
+
+    reported = log.count("chaos: sent SIGKILL to worker process")
+    assert reported >= 2, log
+    assert count_kills(log, start, end) == reported
 
 
 def test_worker_labels_hide_hostnames_and_stay_stable():
@@ -152,7 +176,8 @@ def test_refuses_when_another_job_is_running(stubbed, conn):
 
 
 def test_refuses_when_the_run_could_pass_the_daily_cap(stubbed, conn):
-    conn.execute("INSERT INTO spend_daily (day, usd) VALUES ((now() AT TIME ZONE 'utc')::date, 9.5)")
+    # 9.00 + 1.00 fits under the 10.00 cap, but not with the in-flight margin.
+    conn.execute("INSERT INTO spend_daily (day, usd) VALUES ((now() AT TIME ZONE 'utc')::date, 9.0)")
     stubbed("raise SystemExit('must not start')")
 
     with pytest.raises(BenchError, match="daily cap"):

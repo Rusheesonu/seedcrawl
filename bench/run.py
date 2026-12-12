@@ -36,26 +36,28 @@ from psycopg.rows import dict_row
 
 from seedcrawl import config
 from seedcrawl.budget import stop_job
-from seedcrawl.config import Settings
 from seedcrawl.crawl import CrawlSettings
 from seedcrawl.db import apply_schema, connect
 from seedcrawl.jobs import Budget, create_job
 from seedcrawl.worker import DEFAULT_CHAOS_INTERVAL_SECONDS, DEFAULT_CONCURRENCY
 
-from bench.runs import MODES, RESULTS_DIR, load_vertical
+from bench.runs import MODES, REPO_DIR, RESULTS_DIR, load_vertical, settings
 
-REPO_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DATABASE_URL = "postgresql:///seedcrawl_bench"
 POSTGRES_BIN = Path("/opt/homebrew/opt/postgresql@17/bin")
 POLL_SECONDS = 2.0
 # Past the job's own minute budget, the time allowed for in-flight leases to
 # finish or expire before the job settles.
 SETTLE_MARGIN_SECONDS = 600
+# Leases in flight when a job stops can still be charged (seedcrawl/budget.py),
+# so a run must leave this much room under the daily cap.
+IN_FLIGHT_MARGIN_USD = Decimal("0.05")
 STOP_TIMEOUT_SECONDS = 60
 WORKER_LOG = "workers.log"
 # A supervisor log line for one chaos kill (format from seedcrawl.worker.configure_logging).
+# The logger is `__main__` under `python -m seedcrawl.worker`, so its name is not pinned.
 KILL_LINE = re.compile(
-    r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d{3} \d+ seedcrawl\.worker WARNING "
+    r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d{3} \d+ \S+ WARNING "
     r"chaos: sent SIGKILL to worker process \d+$"
 )
 
@@ -177,7 +179,7 @@ def _git(*args: str) -> str:
 
 
 def daily_cap() -> Decimal:
-    return Settings().daily_usd_cap
+    return settings().daily_usd_cap
 
 
 def settle_timeout(args: argparse.Namespace) -> float:
@@ -212,12 +214,19 @@ def _refuse_if_busy(conn: psycopg.Connection) -> None:
 
 
 def _refuse_if_over_cap(conn: psycopg.Connection, usd: Decimal, cap: Decimal) -> None:
-    """A run stopped by the daily cap would measure the cap, not the crawler."""
+    """A run stopped by the daily cap would measure the cap, not the crawler.
+
+    The run's usd budget plus a margin for spend still in flight when the
+    job stops must fit under the cap.
+    """
     spent = conn.execute(
         "SELECT COALESCE((SELECT usd FROM spend_daily WHERE day = (now() AT TIME ZONE 'utc')::date), 0)"
     ).fetchone()[0]
-    if spent + usd > cap:
-        raise BenchError(f"today's spend {spent} plus this run's ${usd} would pass the daily cap of ${cap}")
+    if spent + usd > cap - IN_FLIGHT_MARGIN_USD:
+        raise BenchError(
+            f"today's spend ${spent} plus this run's ${usd} and a ${IN_FLIGHT_MARGIN_USD} in-flight margin"
+            f" would pass the daily cap of ${cap}"
+        )
 
 
 def _start_workers(args: argparse.Namespace, log_path: Path) -> subprocess.Popen:

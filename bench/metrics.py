@@ -14,6 +14,7 @@ from pathlib import Path
 
 from bench.runs import Run, discovered_relevant
 from seedcrawl.frontier import MAX_REAP_ATTEMPTS
+from seedcrawl.urls import registrable_domain
 
 CORRECT = {"y", "yes", "1", "true"}
 WRONG = {"n", "no", "0", "false"}
@@ -49,7 +50,7 @@ class Quality:
     stop_reason: str | None
     settled: bool
     recall: Recall
-    recall_beyond_seed_pages: Recall
+    recall_beyond_seed_pages: Recall | None
     repeat_requests: int
 
     @property
@@ -78,7 +79,36 @@ class Chaos:
     repeat_requests: int
 
 
-def quality(run: Run, known: list[str]) -> Quality:
+@dataclass(frozen=True)
+class KnownTargets:
+    """A vertical's known list, as recall denominators shared by all its runs.
+
+    `all_known` leaves out the vertical's seed domains: a seed is not a
+    discovery. `beyond_seed_pages` also leaves out every known domain a seed
+    page links to (bench/verticals/<vertical>.seed_links.json), or is None
+    when those links were not recorded.
+    """
+
+    known: int
+    linked_from_seed_pages: int | None
+    all_known: frozenset[str]
+    beyond_seed_pages: frozenset[str] | None
+
+
+def known_targets(vertical: dict, seed_links: dict | None) -> KnownTargets:
+    known = set(vertical.get("known") or [])
+    seeds = vertical.get("seeds") or []
+    all_known = frozenset(known - {registrable_domain(url) for url in seeds})
+    if seed_links is None:
+        return KnownTargets(len(known), None, all_known, None)
+    recorded = [page["url"] for page in seed_links["pages"]]
+    if recorded != seeds:
+        raise ValueError("seed links were recorded for other seeds; run bench/seed_links.py again")
+    linked = {domain for page in seed_links["pages"] for domain in page["domains"]}
+    return KnownTargets(len(known), len(known & linked), all_known, all_known - linked)
+
+
+def quality(run: Run, targets: KnownTargets) -> Quality:
     job = run.job
     relevant = discovered_relevant(run)
     return Quality(
@@ -90,24 +120,16 @@ def quality(run: Run, known: list[str]) -> Quality:
         wall_seconds=_seconds_between(job.get("started_at"), job.get("finished_at")),
         stop_reason=job.get("stop_reason"),
         settled=job.get("settled_at") is not None,
-        recall=recall(run, known),
-        recall_beyond_seed_pages=recall(run, known, beyond_seed_pages=True),
+        recall=recall(run, targets.all_known),
+        recall_beyond_seed_pages=(
+            None if targets.beyond_seed_pages is None else recall(run, targets.beyond_seed_pages)
+        ),
         repeat_requests=repeat_requests(run),
     )
 
 
-def recall(run: Run, known: list[str], beyond_seed_pages: bool = False) -> Recall:
-    """Share of the known list the crawl found and judged relevant.
-
-    Known domains that are seed domains of this job are left out: a seed is
-    not a discovery. With beyond_seed_pages, so are known domains first found
-    on a seed page itself, which shows what the crawl found past its seeds.
-    """
-    seed_domains = {d["domain"] for d in run.domains if d["hops"] == 0}
-    targets = set(known) - seed_domains
-    if beyond_seed_pages:
-        seed_urls = set(run.job.get("seeds") or [])
-        targets -= {d["domain"] for d in run.domains if d.get("found_from") in seed_urls}
+def recall(run: Run, targets: frozenset[str]) -> Recall:
+    """How many of the target domains the crawl found and judged relevant."""
     found = targets & {d["domain"] for d in discovered_relevant(run)}
     return Recall(found=len(found), known=len(targets))
 

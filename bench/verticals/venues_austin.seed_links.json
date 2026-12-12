@@ -1,0 +1,183 @@
+{
+  "fetched_at": "2026-12-12T21:57:26.870777+00:00",
+  "user_agent": "seedcrawl/0.1 (+https://localhost/about)",
+  "pages": [
+    {
+      "url": "https://austin.showlists.net/",
+      "final_url": "https://austin.showlists.net/",
+      "status": 200,
+      "domains": [
+        "3tenaustin.com",
+        "acl-live.com",
+        "acllive.com",
+        "antonesnightclub.com",
+        "aristocratloungeatx.com",
+        "aristocratloungratx.com",
+        "austintheatre.org",
+        "birdsbarbershop.com",
+        "cboys.com",
+        "chessclubaustin.com",
+        "clarasdaydive.com",
+        "co-labprojects.org",
+        "continentalclub.com",
+        "customairfresheners.net",
+        "customcomet.com",
+        "dice.fm",
+        "do512.com",
+        "elephantroom.com",
+        "etix.com",
+        "eventim.us",
+        "flamingocantina.com",
+        "fortunetelleratx.com",
+        "g.page",
+        "georgeensle.com",
+        "gueros.com",
+        "kingdomnightclub.com",
+        "mohawkaustin.com",
+        "moodyamphitheater.com",
+        "moodycenteratx.com",
+        "parkerjazzclub.com",
+        "parmerlanetavern.com",
+        "prekindle.com",
+        "radiocoffeeandbeer.com",
+        "resoundpresents.com",
+        "sagebrushtexas.com",
+        "samstownpointatx.com",
+        "scootinnaustin.com",
+        "stubbsaustin.com",
+        "texashotelvegas.com",
+        "the13thflooraustin.com",
+        "thefaroutaustin.com",
+        "theholeinthewallaustin.com",
+        "ticketmaster.com",
+        "turntabletickets.com",
+        "waterloogreenway.org",
+        "waterloorecords.com"
+      ]
+    },
+    {
+      "url": "https://resoundpresents.com/",
+      "final_url": "https://resoundpresents.com/",
+      "status": 200,
+      "domains": [
+        "axs.com",
+        "etix.com",
+        "eventim.us",
+        "prekindle.com",
+        "seetickets.us",
+        "ticketmaster.com"
+      ]
+    },
+    {
+      "url": "https://mohawkaustin.com/",
+      "final_url": "https://mohawkaustin.com/",
+      "status": 200,
+      "domains": [
+        "bigcartel.com",
+        "hive.co",
+        "resoundpresents.com"
+      ]
+    },
+    {
+      "url": "https://antonesnightclub.com/",
+      "final_url": "https://antonesnightclub.com/",
+      "status": 200,
+      "domains": [
+        "antonesforever.com",
+        "bighenrysvinylandgifts.com",
+        "cliffordantonefoundation.org",
+        "feverup.com",
+        "friendlywp.com",
+        "matterport.com",
+        "ticketmaster.com"
+      ]
+    },
+    {
+      "url": "https://continentalclub.com/",
+      "final_url": "https://continentalclub.com/",
+      "status": 200,
+      "domains": [
+        "ameripolitan.com",
+        "austinchronicle.com",
+        "cboys.com",
+        "dash3dots.com",
+        "meyersound.com",
+        "roddersjournal.com",
+        "rollingstone.com",
+        "squarespace-cdn.com"
+      ]
+    },
+    {
+      "url": "https://www.chessclubaustin.com/",
+      "final_url": "https://www.chessclubaustin.com/",
+      "status": 200,
+      "domains": [
+        "dice.fm",
+        "do512.com",
+        "eventim.us"
+      ]
+    },
+    {
+      "url": "https://en.wikipedia.org/wiki/Sixth_Street_(Austin,_Texas)",
+      "final_url": "https://en.wikipedia.org/wiki/Sixth_Street_(Austin,_Texas)",
+      "status": 200,
+      "domains": [
+        "6street.com",
+        "austin360.com",
+        "austinchronicle.com",
+        "bbc.com",
+        "celebrate-austin.com",
+        "dailytexanonline.com",
+        "eater.com",
+        "fox7austin.com",
+        "geohack.toolforge.org",
+        "historictexashotels.com",
+        "hollywoodreporter.com",
+        "kut.org",
+        "mediawiki.org",
+        "mysanantonio.com",
+        "news8austin.com",
+        "nps.gov",
+        "theguardian.com",
+        "wikidata.org",
+        "wikimediafoundation.org"
+      ]
+    },
+    {
+      "url": "https://www.austinchronicle.com/austin-music-awards/",
+      "final_url": "https://www.austinchronicle.com/austin-music-awards/",
+      "status": 200,
+      "domains": [
+        "adperfect.com",
+        "austinchronicleclassifieds.com",
+        "austintexasmusicians.org",
+        "beatstars.com",
+        "bmi.com",
+        "callateamtoday.com",
+        "coferconnelly.com",
+        "cothrons.com",
+        "dulcevidaspirits.com",
+        "eldoradocafeatx.com",
+        "fablerecords.biz",
+        "framebridge.com",
+        "fsgprints.com",
+        "girlguitaraustin.com",
+        "goodnightlovingvodka.com",
+        "honeymoonspiritlounge.com",
+        "mtfusa.org",
+        "mybigcommerce.com",
+        "myhaam.org",
+        "newspack.com",
+        "noiselandatx.com",
+        "phoebesdiner.com",
+        "purplefigcleaning.com",
+        "straitmusic.com",
+        "sweetsensiwellness.com",
+        "thegraphicguitarguys.com",
+        "verbenafloral.com",
+        "walkatxpets.com",
+        "xxxcite-austin.com"
+      ]
+    }
+  ]
+}

@@ -11,7 +11,10 @@ from pathlib import Path
 
 import yaml
 
+from seedcrawl.config import Settings
+
 BENCH_DIR = Path(__file__).resolve().parent
+REPO_DIR = BENCH_DIR.parent
 RESULTS_DIR = BENCH_DIR / "results"
 VERTICALS_DIR = BENCH_DIR / "verticals"
 PRECISION_DIR = BENCH_DIR / "precision"
@@ -75,6 +78,16 @@ def latest_runs(results_dir: Path) -> dict[tuple[str, str], Path]:
         for run_dir in sorted(finished):
             latest[split_run_name(run_dir.name)] = run_dir
     return latest
+
+
+def settings() -> Settings:
+    """Settings read the way the workers read them.
+
+    bench/run.py starts the workers in the repo root, where Settings finds
+    .env; reading .env from the repo root here too means the harness sees the
+    same daily cap and user agent from whatever directory it is run.
+    """
+    return Settings(_env_file=REPO_DIR / ".env")
 
 
 def load_vertical(name: str, verticals_dir: Path = VERTICALS_DIR) -> dict:
