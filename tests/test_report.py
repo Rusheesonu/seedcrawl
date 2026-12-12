@@ -173,6 +173,9 @@ def test_report_states_how_it_was_made(bench):
 
     assert "I tuned the priority weights on coffee only" in markdown
     assert "robots.txt" in markdown
+    assert "leaves out the settle tail" in markdown
+    assert "Each cell is a single run" in markdown
+    assert "recorded in job.json as `terms`" in markdown
     assert chr(0x2014) not in markdown, "no em dashes in published copy"
 
 
