@@ -1,3 +1,4 @@
+from decimal import Decimal
 from urllib.parse import urlparse
 
 from pydantic import SecretStr
@@ -37,7 +38,7 @@ class Settings(BaseSettings):
     test_database_url: str = "postgresql:///seedcrawl_test"
     anthropic_api_key: SecretStr | None = None
     brave_api_key: SecretStr | None = None
-    daily_usd_cap: float = 10.00
+    daily_usd_cap: Decimal = Decimal("10.00")
     public_base_url: str = "http://localhost:8000"
 
     @property

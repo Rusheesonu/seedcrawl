@@ -1,0 +1,117 @@
+"""Per-job budgets and the global daily spend cap.
+
+Spend is recorded with atomic increments, so concurrent workers never lose an
+update. Money is Decimal throughout. The spend day is the UTC date, computed
+in SQL so every worker agrees on it whatever its local clock says.
+
+Stopping is cooperative. `stop_job` takes a job out of `running`, so
+`frontier.lease` hands out nothing more for it. Leases already in flight can
+still finish and be charged, so a job can overshoot its usd budget by at most
+the calls in flight (workers x one judge call), and `usd_spent` is the actual
+spend.
+"""
+
+from decimal import Decimal
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from seedcrawl.config import Settings
+
+_TODAY = "(now() AT TIME ZONE 'utc')::date"
+
+
+def charge(
+    conn: psycopg.Connection, job_id: str, pages: int = 0, usd: Decimal = Decimal("0")
+) -> None:
+    """Add fetched pages and spend to the job and to today's global spend.
+
+    Both increments are atomic in SQL. Like `frontier.commit`, this does not
+    commit: the caller runs it in its own transaction, so the job total and
+    the daily total land together. Under autocommit each statement commits on
+    its own.
+    """
+    conn.execute(
+        """
+        UPDATE jobs
+        SET pages_fetched = COALESCE(pages_fetched, 0) + %s,
+            usd_spent = COALESCE(usd_spent, 0) + %s
+        WHERE id = %s
+        """,
+        (pages, usd, job_id),
+    )
+    conn.execute(
+        f"""
+        INSERT INTO spend_daily (day, usd) VALUES ({_TODAY}, %s)
+        ON CONFLICT (day) DO UPDATE SET usd = COALESCE(spend_daily.usd, 0) + EXCLUDED.usd
+        """,
+        (usd,),
+    )
+
+
+def check(
+    conn: psycopg.Connection, job_id: str, daily_cap: Decimal | None = None
+) -> str | None:
+    """Return why the job must stop, or None to carry on.
+
+    Reasons are checked in this order: daily_cap, budget_usd, budget_pages,
+    budget_minutes. Reaching a limit counts as hitting it. Minutes run from
+    `started_at`, so a job that has not started never times out.
+    """
+    if daily_cap is None:
+        daily_cap = Settings().daily_usd_cap
+    row = conn.execute(
+        f"""
+        SELECT COALESCE((SELECT usd FROM spend_daily WHERE day = {_TODAY}), 0) >= %s,
+               COALESCE(usd_spent, 0) >= budget_usd,
+               COALESCE(pages_fetched, 0) >= budget_pages,
+               started_at IS NOT NULL
+                   AND now() >= started_at + make_interval(mins => budget_minutes)
+        FROM jobs WHERE id = %s
+        """,
+        (daily_cap, job_id),
+    ).fetchone()
+    if row is None:
+        return None
+    reasons = ("daily_cap", "budget_usd", "budget_pages", "budget_minutes")
+    return next((reason for reason, hit in zip(reasons, row) if hit), None)
+
+
+def stop_job(
+    conn: psycopg.Connection, job_id: str, status: str, reason: str | None
+) -> bool:
+    """Finish a queued or running job. Returns True if this call changed it.
+
+    A job that already finished is left alone and False is returned, so a
+    second stop cannot overwrite the first reason or write a second event.
+    The job's queued frontier rows are cancelled so the lease query stops
+    scanning them. Leased rows are untouched: those workers can still commit.
+    """
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE jobs
+            SET status = %s, stop_reason = %s, finished_at = now()
+            WHERE id = %s AND status IN ('queued', 'running')
+            RETURNING pages_fetched, usd_spent
+            """,
+            (status, reason, job_id),
+        ).fetchone()
+        if row is None:
+            return False
+        pages_fetched, usd_spent = row
+        conn.execute(
+            "UPDATE frontier SET state = 'cancelled' WHERE job_id = %s AND state = 'queued'",
+            (job_id,),
+        )
+        payload = {
+            "status": status,
+            "stop_reason": reason,
+            "pages_fetched": pages_fetched,
+            "usd_spent": str(usd_spent),
+        }
+        conn.execute(
+            "INSERT INTO events (job_id, type, payload) VALUES (%s, 'job_finished', %s)",
+            (job_id, Jsonb(payload)),
+        )
+    return True

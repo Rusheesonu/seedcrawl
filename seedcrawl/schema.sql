@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS frontier (
     kind              text NOT NULL CHECK (kind IN ('seed', 'home', 'expand')),
     priority          float NOT NULL,
     seq               bigserial,
-    state             text NOT NULL CHECK (state IN ('queued', 'leased', 'done', 'failed')),
+    state             text NOT NULL CHECK (state IN ('queued', 'leased', 'done', 'failed', 'cancelled')),
     lease_token       uuid,
     lease_expires_at  timestamptz,
     worker_id         text,
