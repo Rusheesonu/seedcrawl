@@ -25,8 +25,12 @@ CREATE TABLE IF NOT EXISTS jobs (
     created_at      timestamptz DEFAULT now(),
     started_at      timestamptz,
     finished_at     timestamptz,
-    settled_at      timestamptz
+    settled_at      timestamptz,
+    -- Set for jobs started without a key under open access.
+    client_ip       text
 );
+
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS client_ip text;
 
 CREATE TABLE IF NOT EXISTS domains (
     job_id             text NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,

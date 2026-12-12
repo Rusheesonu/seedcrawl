@@ -41,8 +41,8 @@ from seedcrawl.config import (
     Settings,
 )
 from seedcrawl.db import pool as open_pool
-from seedcrawl.jobs import Budget, JobRejected, TooManyJobs, create_job
-from seedcrawl.pages import AppFiles
+from seedcrawl.jobs import Budget, JobRejected, OpenLimits, TooManyJobs, create_job
+from seedcrawl.pages import AppFiles, ClientConfig, config_response
 from seedcrawl.urls import canonical_url
 
 POLL_SECONDS = 0.5
@@ -131,6 +131,14 @@ def current_key_id(conn: Conn, authorization: Annotated[str | None, Header()] = 
 KeyId = Annotated[int, Depends(current_key_id)]
 
 
+def client_ip(request: Request, trust_proxy_headers: bool) -> str | None:
+    """The caller's address. X-Forwarded-For is read only when a trusted proxy sets it."""
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if trust_proxy_headers and forwarded.strip():
+        return forwarded.split(",")[0].strip()[:64]
+    return request.client.host if request.client else None
+
+
 def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
     settings = settings or Settings()
 
@@ -169,14 +177,31 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
     def about() -> HTMLResponse:
         return HTMLResponse(ABOUT_HTML, headers={"Content-Security-Policy": ABOUT_CSP})
 
+    def discover_key_id(conn: Conn, authorization: Annotated[str | None, Header()] = None) -> int | None:
+        """The caller's key; None for a keyless request when open access is on."""
+        if settings.open_access and authorization is None:
+            return None
+        return current_key_id(conn, authorization)
+
+    open_limits = OpenLimits(total=settings.open_max_running_jobs)
+
     @app.post("/v1/discover", status_code=201)
-    def discover(body: DiscoverIn, conn: Conn, key_id: KeyId):
+    def discover(
+        body: DiscoverIn,
+        request: Request,
+        conn: Conn,
+        key_id: Annotated[int | None, Depends(discover_key_id)],
+    ):
         # Best effort: the worker's budget check is the real guard on spend.
         if queries.spent_today(conn) >= settings.daily_usd_cap:
             raise HTTPException(503, "The daily spend cap is reached. Try again after 00:00 UTC.")
         budget = Budget(body.budget.pages, body.budget.usd, body.budget.minutes)
         try:
-            job_id = create_job(conn, key_id, body.seeds, body.looking_for, budget)
+            job_id = create_job(
+                conn, key_id, body.seeds, body.looking_for, budget,
+                client_ip=client_ip(request, settings.trust_proxy_headers),
+                open_limits=open_limits,
+            )
         except TooManyJobs as exc:
             raise HTTPException(429, str(exc)) from exc
         except JobRejected as exc:
@@ -243,6 +268,7 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         job_id: str,
         request: Request,
         last_event_id: Annotated[str | None, Header()] = None,
+        after: str | None = None,
     ):
         pool = request.app.state.pool
         if not await asyncio.to_thread(_job_exists, pool, job_id):
@@ -252,11 +278,24 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
             raise HTTPException(503, "Too many event streams are open. Retry shortly.")
         release = _once(lambda: limiter.release(job_id))
         return StreamingResponse(
-            _event_stream(pool, job_id, _parse_cursor(last_event_id), release),
+            # A browser reconnect sends Last-Event-ID; ?after= is for a fresh
+            # EventSource resuming where an earlier one stopped.
+            _event_stream(pool, job_id, _parse_cursor(last_event_id or after), release),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             background=BackgroundTask(release),
         )
+
+    client_config = ClientConfig(
+        api="", mode="api", open=settings.open_access,
+        example_job=settings.example_job, readme=settings.readme_url,
+    )
+
+    # Also under /jobs/, where the watch page's relative path points.
+    @app.get("/config.js", include_in_schema=False)
+    @app.get("/jobs/config.js", include_in_schema=False)
+    def config_js():
+        return config_response(client_config)
 
     # Last, so every API route above wins over a file of the same name.
     app.mount("/", AppFiles(), name="app")
@@ -275,10 +314,10 @@ def _job_exists(pool, job_id: str) -> bool:
         return queries.job_row(conn, job_id) is not None
 
 
-def _parse_cursor(last_event_id: str | None) -> int:
-    """The Last-Event-ID as an event id; anything that is not a valid bigint means start over."""
-    if last_event_id and re.fullmatch(r"[0-9]{1,19}", last_event_id):
-        return min(int(last_event_id), BIGINT_MAX)
+def _parse_cursor(cursor: str | None) -> int:
+    """The Last-Event-ID or ?after= as an event id; anything that is not a valid bigint means start over."""
+    if cursor and re.fullmatch(r"[0-9]{1,19}", cursor):
+        return min(int(cursor), BIGINT_MAX)
     return 0
 
 

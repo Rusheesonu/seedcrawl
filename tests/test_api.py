@@ -214,6 +214,90 @@ async def test_discover_is_refused_when_the_daily_cap_is_spent(client, conn, key
     assert "daily" in response.json()["error"]["message"]
 
 
+# open access
+
+
+@pytest.fixture
+async def open_client_for(settings, pool):
+    clients = []
+
+    async def make(trust_proxy_headers=False, client_ip="10.0.0.1", **extra):
+        open_settings = settings.model_copy(update={
+            "open_access": True, "trust_proxy_headers": trust_proxy_headers, **extra,
+        })
+        transport = httpx.ASGITransport(app=create_app(open_settings, pool), client=(client_ip, 1234))
+        http = httpx.AsyncClient(transport=transport, base_url="http://api")
+        clients.append(http)
+        return http
+
+    yield make
+    for http in clients:
+        await http.aclose()
+
+
+async def test_open_access_accepts_requests_without_a_key(open_client_for, conn):
+    client = await open_client_for()
+    response = await client.post("/v1/discover", json=BODY)
+    assert response.status_code == 201
+    key_id = conn.execute("SELECT api_key_id FROM jobs WHERE id = %s", (response.json()["job_id"],)).fetchone()[0]
+    assert key_id is None
+
+
+async def test_open_access_still_takes_a_key_and_refuses_a_bad_one(open_client_for, key):
+    client = await open_client_for()
+    assert (await client.post("/v1/discover", json=BODY, headers=auth(key))).status_code == 201
+    assert (await client.post("/v1/discover", json=BODY, headers={"Authorization": "Bearer sc_nope"})).status_code == 401
+
+
+async def test_closed_access_needs_a_key(client):
+    assert (await client.post("/v1/discover", json=BODY)).status_code == 401
+
+
+async def test_open_access_allows_one_active_job_per_client(open_client_for):
+    client = await open_client_for()
+    assert (await client.post("/v1/discover", json=BODY)).status_code == 201
+    second = await client.post("/v1/discover", json=BODY)
+    assert second.status_code == 429
+    assert second.json()["error"]["code"] == "too_many_jobs"
+
+
+async def test_open_access_caps_active_jobs_in_total(open_client_for):
+    for ip in ("10.0.0.1", "10.0.0.2"):
+        client = await open_client_for(client_ip=ip)
+        assert (await client.post("/v1/discover", json=BODY)).status_code == 201
+    third = await (await open_client_for(client_ip="10.0.0.3")).post("/v1/discover", json=BODY)
+    assert third.status_code == 429
+    assert third.json()["error"]["message"] == "Two open crawls are already running. Try again in a few minutes."
+
+
+async def test_a_finished_open_job_frees_its_slot(open_client_for, conn):
+    client = await open_client_for()
+    job_id = (await client.post("/v1/discover", json=BODY)).json()["job_id"]
+    conn.execute("UPDATE jobs SET status = 'done' WHERE id = %s", (job_id,))
+    assert (await client.post("/v1/discover", json=BODY)).status_code == 201
+
+
+async def test_forwarded_for_is_ignored_unless_trusted(open_client_for):
+    untrusted = await open_client_for()
+    assert (await untrusted.post("/v1/discover", json=BODY, headers={"X-Forwarded-For": "1.1.1.1"})).status_code == 201
+    response = await untrusted.post("/v1/discover", json=BODY, headers={"X-Forwarded-For": "2.2.2.2"})
+    assert response.status_code == 429
+
+
+async def test_forwarded_for_first_hop_is_the_client_when_trusted(open_client_for):
+    proxied = await open_client_for(trust_proxy_headers=True, client_ip="10.9.9.9")
+    first = await proxied.post("/v1/discover", json=BODY, headers={"X-Forwarded-For": "1.1.1.1, 10.9.9.9"})
+    second = await proxied.post("/v1/discover", json=BODY, headers={"X-Forwarded-For": "2.2.2.2"})
+    again = await proxied.post("/v1/discover", json=BODY, headers={"X-Forwarded-For": "1.1.1.1"})
+    assert (first.status_code, second.status_code, again.status_code) == (201, 201, 429)
+
+
+async def test_open_access_respects_the_daily_cap(open_client_for, conn):
+    conn.execute("INSERT INTO spend_daily (day, usd) VALUES ((now() AT TIME ZONE 'utc')::date, 10)")
+    response = await (await open_client_for()).post("/v1/discover", json=BODY)
+    assert response.status_code == 503
+
+
 # job status
 
 
@@ -355,6 +439,30 @@ async def test_events_resume_from_last_event_id(client, conn):
     )
     frames = parse_sse(resumed.text)
     assert [json.loads(f["data"]).get("domain") for f in frames] == ["d2.com", None]
+
+
+async def test_events_resume_from_an_after_query(client, conn):
+    job_id = make_job(conn)
+    for i in range(3):
+        db.emit_event(conn, job_id, "domain_judged", {"domain": f"d{i}.com"})
+    db.emit_event(conn, job_id, "job_settled", {})
+    first = parse_sse((await client.get(f"/v1/jobs/{job_id}/events")).text)
+    resumed = parse_sse((await client.get(f"/v1/jobs/{job_id}/events?after={first[1]['id']}")).text)
+    assert [json.loads(f["data"]).get("domain") for f in resumed] == ["d2.com", None]
+    # The header wins over the query, as a browser reconnect sends it.
+    header_wins = await client.get(
+        f"/v1/jobs/{job_id}/events?after={first[2]['id']}", headers={"Last-Event-ID": first[0]["id"]}
+    )
+    assert [json.loads(f["data"]).get("domain") for f in parse_sse(header_wins.text)] == ["d1.com", "d2.com", None]
+
+
+@pytest.mark.parametrize("after", ["abc", "-1", "99999999999999999999999"])
+async def test_bad_after_query_starts_over(client, conn, after):
+    job_id = make_job(conn)
+    db.emit_event(conn, job_id, "job_settled", {})
+    response = await client.get(f"/v1/jobs/{job_id}/events?after={after}")
+    assert response.status_code == 200
+    assert [f["event"] for f in parse_sse(response.text)] == ["job_settled"]
 
 
 async def test_events_ignore_other_jobs_and_bad_cursors(client, conn):

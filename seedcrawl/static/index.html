@@ -29,6 +29,7 @@
     <h1 class="title">Start a crawl</h1>
     <p class="lede">Give me a few starting sites and tell me what you are looking for. I follow links outward,
       read a few pages from each new site, and judge whether it fits.</p>
+    <p class="lede-link" id="example-job" hidden><a id="example-job-link" href=".">See a finished crawl</a></p>
 
     <form id="start-form" class="form" novalidate>
       <div class="example-note" id="example-note">
@@ -49,6 +50,8 @@
         <input id="looking-for" name="looking_for" type="text" autocomplete="off" maxlength="300">
         <p class="field-error" data-error-for="looking_for" hidden></p>
       </div>
+
+      <p class="open-note" id="open-note" hidden>Open demo: each crawl is capped at the budget below, and total spend is capped per day.</p>
 
       <fieldset class="budget">
         <legend>Budget</legend>
@@ -75,11 +78,12 @@
         </div>
       </fieldset>
 
-      <div class="field">
+      <div class="field" id="key-field">
         <label for="api-key">API key</label>
         <p class="hint" id="key-note">Your key stays in this browser tab and is only sent to the seedcrawl API.</p>
         <input id="api-key" name="api_key" type="password" autocomplete="off" spellcheck="false">
         <p class="field-error" data-error-for="key" hidden></p>
+        <p class="hint key-source">Keys are given out by the person running this site.</p>
       </div>
 
       <div class="form-actions">
@@ -113,7 +117,7 @@
             <li><span class="key key-seed" aria-hidden="true"></span>Starting site</li>
             <li><span class="key key-relevant" aria-hidden="true"></span>Relevant, darker is surer, larger has more relevant inlinks</li>
             <li><span class="key key-other" aria-hidden="true"></span>Not relevant</li>
-            <li><span class="key key-newest" aria-hidden="true"></span>Newest find</li>
+            <li id="legend-newest" hidden><span class="key key-newest" aria-hidden="true"></span>Newest find</li>
           </ul>
         </figcaption>
         <div class="graph-wrap" id="graph-wrap">

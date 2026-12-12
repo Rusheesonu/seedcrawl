@@ -5,9 +5,12 @@
 
 (function () {
   const API = String(window.SEEDCRAWL_API || "").replace(/\/+$/, "");
-  // Served by the API itself, the watch view lives at /jobs/{id}; on a static
-  // host it is ?job={id} next to index.html.
-  const SAME_ORIGIN = API === "";
+  // Served by the API itself, the watch view lives at /jobs/{id}; built for
+  // GitHub Pages it is ?job={id} next to index.html.
+  const PAGES = window.SEEDCRAWL_MODE === "pages";
+  const OPEN = window.SEEDCRAWL_OPEN === true;
+  const EXAMPLE_JOB = String(window.SEEDCRAWL_EXAMPLE_JOB || "");
+  const JOB_ID = /^[A-Za-z0-9_-]{1,64}$/;
   const KEY_STORAGE = "seedcrawl.apiKey";
   const THEME_STORAGE = "seedcrawl.theme";
   const MAX_GRAPH_NODES = 2000;
@@ -46,19 +49,20 @@
   }
 
   function startHref() {
-    return SAME_ORIGIN ? "/" : window.location.pathname;
+    return PAGES ? window.location.pathname : "/";
   }
 
+  // The page builds its own watch links; it never follows the API's watch_url.
   function watchHref(jobId) {
     const id = encodeURIComponent(jobId);
-    return SAME_ORIGIN ? "/jobs/" + id : window.location.pathname + "?job=" + id;
+    return PAGES ? window.location.pathname + "?job=" + id : "/jobs/" + id;
   }
 
   function jobIdFromLocation() {
-    const match = window.location.pathname.match(/\/jobs\/([A-Za-z0-9_-]+)\/?$/);
-    if (match) return match[1];
-    const id = new URLSearchParams(window.location.search).get("job");
-    return id && /^[A-Za-z0-9_-]+$/.test(id) ? id : null;
+    const id = PAGES
+      ? new URLSearchParams(window.location.search).get("job")
+      : (window.location.pathname.match(/\/jobs\/([^/]+)$/) || [])[1];
+    return id && JOB_ID.test(id) ? id : null;
   }
 
   function siteHref(domain) {
@@ -113,7 +117,7 @@
       super(message);
       this.status = status;
       this.code = code;
-      this.details = details || [];
+      this.details = Array.isArray(details) ? details : [];
     }
   }
 
@@ -151,9 +155,15 @@
     const savedKey = readStorage("sessionStorage", KEY_STORAGE);
     fillExample();
     if (savedKey) $("api-key").value = savedKey;
-    $("key-note").textContent = SAME_ORIGIN
-      ? "Your key stays in this browser tab and is only sent to this API, in the Authorization header."
-      : "Your key stays in this browser tab and is only sent to " + API + ", in the Authorization header.";
+    $("key-note").textContent = API
+      ? "Your key stays in this browser tab and is only sent to " + API + ", in the Authorization header."
+      : "Your key stays in this browser tab and is only sent to this API, in the Authorization header.";
+    $("key-field").hidden = OPEN;
+    $("open-note").hidden = !OPEN;
+    if (JOB_ID.test(EXAMPLE_JOB)) {
+      $("example-job-link").setAttribute("href", watchHref(EXAMPLE_JOB));
+      $("example-job").hidden = false;
+    }
     $("clear-example").addEventListener("click", () => {
       $("seeds").value = "";
       $("looking-for").value = "";
@@ -196,7 +206,7 @@
   };
 
   function showFieldError(field, message) {
-    const slot = document.querySelector('[data-error-for="' + field + '"]');
+    const slot = document.querySelector('[data-error-for="' + CSS.escape(field) + '"]');
     if (!slot) return false;
     slot.textContent = slot.textContent ? slot.textContent + " " + message : message;
     slot.hidden = false;
@@ -241,8 +251,8 @@
 
   async function submitJob(form) {
     clearErrors();
-    const key = $("api-key").value.trim();
-    if (!key) {
+    const key = OPEN ? "" : $("api-key").value.trim();
+    if (!key && !OPEN) {
       showFieldError("key", "Paste your API key. I need it to start a crawl.");
       $("api-key").focus();
       return;
@@ -253,10 +263,12 @@
     try {
       const body = await request("/v1/discover", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+        headers: key
+          ? { "Content-Type": "application/json", Authorization: "Bearer " + key }
+          : { "Content-Type": "application/json" },
         body: JSON.stringify(readForm()),
       });
-      writeStorage("sessionStorage", KEY_STORAGE, key);
+      if (key) writeStorage("sessionStorage", KEY_STORAGE, key);
       showFormResult("The crawl is queued. Opening its page.", [], false);
       window.location.assign(watchHref(body.job_id));
     } catch (err) {
@@ -272,11 +284,12 @@
       return;
     }
     const unplaced = [];
-    err.details.forEach((detail) => {
+    const details = Array.isArray(err.details) ? err.details : [];
+    details.forEach((detail) => {
       const message = String(detail.message || "").replace(/^Value error, /, "");
       if (!showFieldError(fieldFor(detail.location || []), message)) unplaced.push(message);
     });
-    const lead = err.details.length ? "The crawl did not start. Check the fields marked below." : err.message;
+    const lead = details.length ? "The crawl did not start. Check the fields marked below." : err.message;
     showFormResult(lead, unplaced, true);
     const firstInvalid = document.querySelector('[aria-invalid="true"]');
     if (firstInvalid) firstInvalid.focus();
@@ -290,7 +303,10 @@
     nodes: new Map(),
     links: [],
     relevant: [],
+    rows: new Map(),
+    judged: new Set(),
     newest: null,
+    lastEventId: "",
     source: null,
     streamRetry: null,
     refreshTimer: null,
@@ -305,6 +321,11 @@
     document.title = "Crawl " + jobId + " · seedcrawl";
     graph.init();
     curve.init();
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => state.rows.forEach(updateReasonToggle), 150);
+    });
     loadJob();
   }
 
@@ -322,9 +343,10 @@
     } catch (err) {
       showNotice(err.message + " The map and table may be incomplete.");
     }
+    linkAll();
     graph.layout();
     showGraphEmpty();
-    renderTable();
+    fillTable();
     curve.render();
     if (!state.job.settled) openStream();
   }
@@ -367,11 +389,15 @@
     return { items, total };
   }
 
+  // Domains already loaded are remembered as judged, so the event stream's
+  // replay of them does not count them twice.
   async function loadDomains() {
     const relevant = await fetchDomains("relevant", Infinity);
-    relevant.items.forEach((item) => addRelevantRow(item.domain, item.score, item.reason, item.found_from));
-    const ordered = relevant.items.slice().sort((a, b) => a.hops - b.hops);
-    ordered.slice(0, MAX_GRAPH_NODES).forEach((item) => {
+    relevant.items.forEach((item) => {
+      state.judged.add(item.domain);
+      addRelevantRow(item.domain, item.score, item.reason, item.found_from);
+    });
+    relevant.items.slice(0, MAX_GRAPH_NODES).forEach((item) => {
       addNode(item.domain, "relevant", item.score, item.inlinks, item.found_from, false);
     });
     const newest = relevant.items[relevant.items.length - 1];
@@ -380,7 +406,14 @@
       const room = MAX_GRAPH_NODES - state.nodes.size;
       if (room <= 0) break;
       const page = await fetchDomains(status, room);
-      page.items.forEach((item) => addNode(item.domain, status, item.score, 0, item.found_from, false));
+      page.items.forEach((item) => {
+        state.judged.add(item.domain);
+        addNode(item.domain, status, item.score, 0, item.found_from, false);
+      });
+    }
+    for (const status of ["unreadable", "error"]) {
+      const page = await fetchDomains(status, MAX_GRAPH_NODES);
+      page.items.forEach((item) => state.judged.add(item.domain));
     }
   }
 
@@ -409,6 +442,26 @@
     return null;
   }
 
+  // Joins a node to the node it was found from, once both are on the map.
+  function linkNode(node) {
+    if (node.linked || node.kind === "seed") return false;
+    const parent = parentFor(node.foundFrom);
+    if (!parent || parent === node.id) return false;
+    node.linked = true;
+    state.links.push({ source: parent, target: node.id });
+    return true;
+  }
+
+  // A parent can arrive after its children: a list page judged irrelevant
+  // still has its links followed, and the stream reports them in any order.
+  function linkAll() {
+    let added = false;
+    state.nodes.forEach((node) => {
+      if (linkNode(node)) added = true;
+    });
+    return added;
+  }
+
   function addSeeds(seeds) {
     (seeds || []).forEach((url) => {
       const key = seedKey(url);
@@ -427,17 +480,19 @@
 
   function addNode(domain, kind, score, inlinks, foundFrom, live) {
     if (state.nodes.has(domain) || state.nodes.size >= MAX_GRAPH_NODES) return null;
-    const node = { id: domain, kind, score: score || 0, inlinks: inlinks || 0, born: live ? performance.now() : 0 };
+    const node = {
+      id: domain, kind, foundFrom, linked: false,
+      score: score || 0, inlinks: inlinks || 0, born: live ? performance.now() : 0,
+    };
     state.nodes.set(domain, node);
-    const parent = parentFor(foundFrom);
-    if (parent) state.links.push({ source: parent, target: domain });
     return node;
   }
 
   function addRelevantRow(domain, score, reason, foundFrom) {
-    if (state.relevant.some((row) => row.domain === domain)) return false;
-    state.relevant.push({ domain, score, reason, foundFrom });
-    return true;
+    if (state.rows.has(domain) || state.relevant.some((row) => row.domain === domain)) return null;
+    const row = { domain, score, reason, foundFrom };
+    state.relevant.push(row);
+    return row;
   }
 
   // Watch view: header
@@ -475,7 +530,7 @@
     $("fig-pages").textContent = fmt(counters.pages_fetched);
     $("fig-pages-unit").textContent = "of " + fmt(job.budget.pages);
     $("fig-relevant").textContent = fmt(counters.relevant);
-    $("fig-relevant-unit").textContent = "starting sites not counted";
+    $("fig-relevant-unit").textContent = "not counting starting sites";
     $("fig-spent").textContent = money(job.usd_spent, 3);
     $("fig-spent-unit").textContent = "of " + money(job.budget.usd, 2);
     renderTimeFigure(job);
@@ -543,10 +598,21 @@
 
   // Watch view: table
 
-  function renderTable() {
-    const body = $("domains-body");
+  function fillTable() {
     const rows = state.relevant.slice().reverse().map(tableRow);
-    body.replaceChildren(...rows);
+    $("domains-body").replaceChildren(...rows);
+    renderTableMeta();
+    requestAnimationFrame(() => state.rows.forEach(updateReasonToggle));
+  }
+
+  function prependRow(row) {
+    const tr = tableRow(row);
+    $("domains-body").prepend(tr);
+    renderTableMeta();
+    requestAnimationFrame(() => updateReasonToggle(tr));
+  }
+
+  function renderTableMeta() {
     const count = state.relevant.length;
     $("table-sub").textContent = count ? fmt(count) + " found, newest first" : "";
     const empty = $("table-empty");
@@ -556,15 +622,28 @@
       : "Relevant domains appear here as soon as I judge them.";
   }
 
+  // A domain name with a break opportunity after each dot, so it wraps
+  // between labels instead of in the middle of one.
+  function domainText(parent, domain) {
+    domain.split(".").forEach((label, i, labels) => {
+      parent.append(document.createTextNode(label + (i < labels.length - 1 ? "." : "")));
+      if (i < labels.length - 1) parent.append(document.createElement("wbr"));
+    });
+  }
+
+  function foundFromDomain(foundFrom) {
+    return parentFor(foundFrom) || hostOf(foundFrom || "").replace(/^www\./, "");
+  }
+
   function tableRow(row) {
     const tr = document.createElement("tr");
     const domainCell = document.createElement("td");
+    domainCell.className = "domain";
     const link = document.createElement("a");
     link.href = siteHref(row.domain);
     link.rel = "noopener noreferrer";
     link.target = "_blank";
-    link.textContent = row.domain;
-    link.title = row.domain;
+    domainText(link, row.domain);
     domainCell.append(link);
 
     const score = document.createElement("td");
@@ -573,24 +652,55 @@
 
     const reason = document.createElement("td");
     reason.className = "reason";
-    reason.textContent = row.reason || "";
-    reason.title = row.reason || "";
+    const text = document.createElement("p");
+    text.className = "reason-text";
+    text.textContent = row.reason || "";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "reason-toggle";
+    toggle.textContent = "Show all";
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.hidden = true;
+    toggle.addEventListener("click", () => {
+      const open = tr.classList.toggle("is-open");
+      toggle.textContent = open ? "Show less" : "Show all";
+      toggle.setAttribute("aria-expanded", String(open));
+    });
+    reason.append(text, toggle);
 
     const from = document.createElement("td");
     from.className = "from";
-    from.textContent = hostOf(row.foundFrom || "").replace(/^www\./, "") || "start";
-    from.title = row.foundFrom || "";
+    const fromDomain = foundFromDomain(row.foundFrom);
+    if (fromDomain) domainText(from, fromDomain);
+    else from.textContent = "start";
 
     tr.append(domainCell, score, reason, from);
+    state.rows.set(row.domain, tr);
     return tr;
+  }
+
+  // The toggle shows only when the clamped reason is cut short.
+  function updateReasonToggle(tr) {
+    if (tr.classList.contains("is-open")) return;
+    const text = tr.querySelector(".reason-text");
+    tr.querySelector(".reason-toggle").hidden = text.scrollHeight <= text.clientHeight + 1;
   }
 
   // Watch view: live stream
 
   function openStream() {
     closeStream();
-    const source = new EventSource(apiUrl("/v1/jobs/" + encodeURIComponent(state.jobId) + "/events"));
+    // A new EventSource starts where the last one stopped; the browser's own
+    // reconnects carry Last-Event-ID, which the API prefers.
+    const after = state.lastEventId ? "?after=" + encodeURIComponent(state.lastEventId) : "";
+    const source = new EventSource(apiUrl("/v1/jobs/" + encodeURIComponent(state.jobId) + "/events" + after));
     state.source = source;
+    const track = (event) => {
+      if (event.lastEventId) state.lastEventId = event.lastEventId;
+    };
+    ["job_started", "domain_judged", "curve", "job_finished", "job_settled"].forEach((type) => {
+      source.addEventListener(type, track);
+    });
     source.addEventListener("open", () => showNotice(""));
     source.addEventListener("error", () => onStreamError(source));
     source.addEventListener("job_started", () => refreshJob(true));
@@ -627,18 +737,24 @@
   }
 
   function onJudged(event) {
+    if (state.judged.has(event.domain)) return;
+    state.judged.add(event.domain);
     const counters = state.job.counters;
     if (event.status in counters) counters[event.status] += 1;
     if (counters.candidates > 0) counters.candidates -= 1;
     if (event.status === "relevant") {
-      if (addRelevantRow(event.domain, event.confidence, event.reason, event.found_from)) {
+      const row = addRelevantRow(event.domain, event.confidence, event.reason, event.found_from);
+      if (row) {
         state.newest = event.domain;
-        renderTable();
+        prependRow(row);
       }
     }
     if (["relevant", "irrelevant", "blocked"].includes(event.status)) {
       const node = addNode(event.domain, event.status, event.confidence, 0, event.found_from, true);
-      if (node) graph.queue();
+      if (node) {
+        linkAll();
+        graph.queue();
+      }
     }
     renderHead();
     refreshJob(false);
@@ -675,7 +791,7 @@
       return;
     }
     renderHead();
-    renderTable();
+    renderTableMeta();
     curve.render();
   }
 
@@ -719,6 +835,9 @@
 
   const graph = (function () {
     const SEED_SIZE = 10;
+    const FIT_PAD = 16;
+    const MAX_SCALE = 4;
+    const PHONE = window.matchMedia("(max-width: 600px)");
     const APPEAR_MS = 360;
     let canvas;
     let context;
@@ -740,6 +859,7 @@
       canvas = $("graph");
       context = canvas.getContext("2d");
       new ResizeObserver(resize).observe($("graph-wrap"));
+      PHONE.addEventListener("change", () => sizeToContent());
       canvas.addEventListener("pointermove", onPointer);
       canvas.addEventListener("pointerdown", onPointer);
       canvas.addEventListener("pointerleave", () => setHovered(null));
@@ -753,6 +873,7 @@
       canvas.width = Math.round(width * ratio);
       canvas.height = Math.round(height * ratio);
       context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      sizeToContent();
       draw();
     }
 
@@ -789,7 +910,22 @@
       simulation.tick(Math.min(300, 120 + all.length / 4));
       all.forEach(pin);
       state.layoutDone = true;
+      sizeToContent();
       draw();
+    }
+
+    // On a phone the box takes the layout's own proportions, so a wide map
+    // does not float in a tall empty box. The ResizeObserver redraws it.
+    function sizeToContent() {
+      const wrap = $("graph-wrap");
+      const all = nodes().filter((n) => n.x !== undefined);
+      if (!PHONE.matches || !all.length || !width) {
+        wrap.style.height = "";
+        return;
+      }
+      const { w, h } = bounds(all);
+      const target = Math.round(Math.min(560, Math.max(240, (width - 2 * FIT_PAD) * (h / w) + 2 * FIT_PAD)));
+      if (Math.abs(target - height) > 1) wrap.style.height = target + "px";
     }
 
     function pin(node) {
@@ -838,6 +974,7 @@
       simulation.tick(80);
       fresh.forEach(pin);
       showGraphEmpty();
+      sizeToContent();
       animate();
     }
 
@@ -858,8 +995,7 @@
       requestAnimationFrame(step);
     }
 
-    function fit(all) {
-      if (!all.length) return;
+    function bounds(all) {
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       all.forEach((n) => {
         minX = Math.min(minX, n.x - radius(n));
@@ -867,8 +1003,14 @@
         minY = Math.min(minY, n.y - radius(n));
         maxY = Math.max(maxY, n.y + radius(n));
       });
-      const pad = 48;
-      const scale = Math.min(3, (width - 2 * pad) / Math.max(1, maxX - minX), (height - 2 * pad) / Math.max(1, maxY - minY));
+      return { minX, minY, maxX, maxY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
+    }
+
+    // Scales the settled layout to fill the box, FIT_PAD in from each edge.
+    function fit(all) {
+      if (!all.length) return;
+      const { minX, minY, maxX, maxY, w, h } = bounds(all);
+      const scale = Math.min(MAX_SCALE, (width - 2 * FIT_PAD) / w, (height - 2 * FIT_PAD) / h);
       view = {
         scale,
         x: width / 2 - ((minX + maxX) / 2) * scale,
@@ -889,6 +1031,7 @@
       const colours = palette();
       const all = nodes().filter((n) => n.x !== undefined);
       context.clearRect(0, 0, width, height);
+      $("legend-newest").hidden = !state.nodes.has(state.newest);
       fit(all);
       const now = performance.now();
       const nodeScale = Math.max(0.7, Math.min(1.4, view.scale));
@@ -942,11 +1085,9 @@
       const top = all.filter((n) => n.kind === "relevant")
         .sort((a, b) => b.inlinks - a.inlinks || b.score - a.score || a.id.localeCompare(b.id))
         .slice(0, LABELLED_RELEVANT);
-      const newest = state.nodes.get(state.newest);
-      const list = seeds.concat(top);
-      if (newest && !list.includes(newest)) list.push(newest);
-      if (hovered && !list.includes(hovered)) list.push(hovered);
-      return list;
+      // Labels placed earlier win a clash, so the newest find always gets one.
+      const first = [state.nodes.get(state.newest), hovered].filter(Boolean);
+      return first.concat(seeds, top).filter((node, i, list) => list.indexOf(node) === i);
     }
 
     // Labels sit right of their node, or left near the right edge; one that

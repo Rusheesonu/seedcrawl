@@ -1,21 +1,48 @@
 """Build the static site for GitHub Pages from seedcrawl/static.
 
-    uv run python scripts/build_pages.py --api https://api.example.org [--readme URL] [--out site]
+    uv run python scripts/build_pages.py --api https://api.example.org \\
+        [--open] [--example-job ID] [--readme URL] [--out site]
 
 The hosted page calls the API cross-origin, so config.js gets the API's base
 URL, and the API's CORS_ORIGINS must list the Pages origin. On Pages the
-watch view is index.html?job=<id>.
+watch view is index.html?job=<id>; 404.html sends /jobs/<id> links there.
 """
 
 import argparse
-import json
+import base64
+import hashlib
 import re
 import shutil
 from pathlib import Path
+from urllib.parse import urlsplit
 
-STATIC_DIR = Path(__file__).parents[1] / "seedcrawl" / "static"
+from seedcrawl.pages import JOB_ID, STATIC_DIR, ClientConfig, page_csp
+
 MARKER = ".nojekyll"
 API_BASE = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
+CHARSET_META = '<meta charset="utf-8">'
+
+NOT_FOUND_SCRIPT = """
+(function () {
+  var match = window.location.pathname.match(new RegExp("^(.*)/jobs/([A-Za-z0-9_-]+)/?$"));
+  if (match) window.location.replace(match[1] + "/?job=" + match[2]);
+})();
+"""
+
+NOT_FOUND_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src '{digest}'; base-uri 'none'">
+<title>Not found · seedcrawl</title>
+<script>{script}</script>
+</head>
+<body style="font: 16px/1.5 system-ui, sans-serif; margin: 2rem">
+<p>This page does not exist.</p>
+</body>
+</html>
+"""
 
 
 def api_base(value: str) -> str:
@@ -30,16 +57,34 @@ def readme_url(value: str) -> str:
     return value
 
 
-def build(api: str, out: Path, readme: str | None = None) -> None:
+def job_id(value: str) -> str:
+    if not JOB_ID.fullmatch(value):
+        raise argparse.ArgumentTypeError(f"not a job id: {value!r}")
+    return value
+
+
+def not_found_page() -> str:
+    digest = base64.b64encode(hashlib.sha256(NOT_FOUND_SCRIPT.encode()).digest()).decode()
+    return NOT_FOUND_PAGE.replace("{digest}", f"sha256-{digest}").replace("{script}", NOT_FOUND_SCRIPT)
+
+
+def with_csp(html: str, api: str) -> str:
+    parts = urlsplit(api)
+    csp = page_csp(f"{parts.scheme}://{parts.netloc}", in_meta=True)
+    meta = f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
+    return html.replace(CHARSET_META, f"{CHARSET_META}\n{meta}", 1)
+
+
+def build(config: ClientConfig, out: Path) -> None:
     if out.exists():
         if any(out.iterdir()) and not (out / MARKER).exists():
             raise SystemExit(f"{out} is not empty and is not an earlier build; not replacing it")
         shutil.rmtree(out)
     shutil.copytree(STATIC_DIR, out)
-    config = f"window.SEEDCRAWL_API = {json.dumps(api)};\n"
-    if readme:
-        config += f"window.SEEDCRAWL_README = {json.dumps(readme)};\n"
-    (out / "config.js").write_text(config)
+    index = out / "index.html"
+    index.write_text(with_csp(index.read_text(), config.api))
+    (out / "config.js").write_text(config.script())
+    (out / "404.html").write_text(not_found_page())
     # Pages runs Jekyll otherwise, which skips some files. It also marks the
     # directory as a build this script may replace.
     (out / MARKER).touch()
@@ -48,10 +93,14 @@ def build(api: str, out: Path, readme: str | None = None) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--api", required=True, type=api_base, help="the hosted API's base URL")
+    parser.add_argument("--open", action="store_true", help="the API runs with OPEN_ACCESS: hide the key field")
+    parser.add_argument("--example-job", type=job_id, help="a finished job the start page links to")
     parser.add_argument("--readme", type=readme_url, help="https URL of the README the footer links to")
     parser.add_argument("--out", type=Path, default=Path("site"), help="output directory (default: site)")
     args = parser.parse_args(argv)
-    build(args.api, args.out, args.readme)
+    config = ClientConfig(api=args.api, mode="pages", open=args.open,
+                          example_job=args.example_job or "", readme=args.readme or "")
+    build(config, args.out)
     print(f"built {args.out} for {args.api}")
 
 

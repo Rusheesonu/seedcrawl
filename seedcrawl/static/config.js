@@ -1,1 +1,0 @@
-window.SEEDCRAWL_API = "";

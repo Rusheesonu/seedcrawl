@@ -126,6 +126,9 @@ main { flex: 1; }
 }
 
 .lede { max-width: 60ch; margin: 12px 0 32px; color: var(--ink-soft); }
+.lede-link { margin: -20px 0 32px; }
+.open-note { margin: 0; padding: 12px 16px; background: var(--plane); }
+.key-source { margin: 6px 0 0; }
 
 .hint { margin: 0 0 6px; font-size: var(--size-small); color: var(--ink-soft); }
 
@@ -362,15 +365,35 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--focus); out
   padding: 8px;
   border-top: 1px solid var(--rule);
   vertical-align: top;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
+/* Names break only after a dot (the page adds <wbr> there). */
+.domains td.domain, .domains td.from { overflow-wrap: normal; word-break: normal; }
 .domains th:nth-child(1) { width: 30%; }
 .domains th:nth-child(2) { width: 60px; }
 .domains th:nth-child(4) { width: 22%; }
 .domains .num { text-align: right; }
 .domains td.reason { color: var(--ink-soft); }
+.reason-text {
+  margin: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+.is-open .reason-text { display: block; -webkit-line-clamp: none; line-clamp: none; }
+.reason-toggle {
+  margin-top: 2px;
+  padding: 0;
+  font: inherit;
+  font-size: var(--size-small);
+  color: var(--ink);
+  background: none;
+  border: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
 .domains td.from { font-size: var(--size-small); color: var(--ink-soft); padding-top: 10px; }
 .table-empty { margin: 0; padding: 16px; color: var(--ink-soft); }
 
@@ -395,7 +418,6 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--focus); out
   .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .figure:nth-child(3) { padding-left: 0; border-left: 0; }
   .figure:nth-child(n + 3) { border-top: 1px solid var(--rule); margin-top: 10px; }
-  .domains td { white-space: normal; overflow-wrap: anywhere; }
 }
 
 /* Map and curve side by side; the table takes the full width below them. */
@@ -411,7 +433,7 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--focus); out
   :root { --size-title: 32px; --size-figure: 24px; }
   .page { padding: 0 16px; }
   .board { grid-template-columns: minmax(0, 1fr); }
-  .graph-wrap { min-height: 360px; }
+  .graph-wrap { flex: none; min-height: 0; height: 320px; }
   .domains .col-from, .domains td.from { display: none; }
   .domains th:nth-child(1) { width: 40%; }
   .budget-row { grid-template-columns: minmax(0, 1fr); }

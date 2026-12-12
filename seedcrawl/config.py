@@ -45,6 +45,18 @@ class Settings(BaseSettings):
     # Comma-separated origins allowed to call the API from a browser; empty allows none.
     cors_origins: str = ""
 
+    # Open access lets anyone start a crawl without a key, within these
+    # limits; the daily spend cap still applies to every job.
+    open_access: bool = False
+    open_max_running_jobs: int = 2
+    # Read the client address from X-Forwarded-For. Only behind a proxy that sets it.
+    trust_proxy_headers: bool = False
+
+    # Shown on the start page when set: a finished job to look at, and the
+    # README the footer links to.
+    example_job: str = ""
+    readme_url: str = ""
+
     # Concurrent event streams the API serves, in all and for any one job.
     sse_max_streams: int = 50
     sse_max_streams_per_job: int = 10

@@ -1,5 +1,6 @@
 """The start and watch pages the API serves from seedcrawl/static."""
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -17,11 +18,15 @@ SECRET_PATTERNS = [
 ]
 
 
+async def page_client(**settings):
+    # The pages need no database: a pool that is never used is enough.
+    app = create_app(Settings(_env_file=None, **settings), pool=object())
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api")
+
+
 @pytest.fixture
 async def client():
-    # The pages need no database: a pool that is never used is enough.
-    app = create_app(Settings(_env_file=None), pool=object())
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api") as http:
+    async with await page_client() as http:
         yield http
 
 
@@ -54,6 +59,7 @@ async def test_pages_have_a_csp_that_forbids_inline_script(client):
     ("/vendor/d3-force.min.js", "text/javascript"),
     ("/jobs/app.js", "text/javascript"),
     ("/jobs/app.css", "text/css"),
+    ("/jobs/config.js", "text/javascript"),
 ])
 async def test_assets_are_served_with_their_content_types(client, path, content_type):
     response = await client.get(path)
@@ -61,8 +67,42 @@ async def test_assets_are_served_with_their_content_types(client, path, content_
     assert response.headers["content-type"].startswith(content_type)
 
 
+async def test_watch_url_with_a_trailing_slash_redirects(client):
+    response = await client.get("/jobs/abc/?x=1")
+    assert response.status_code == 308
+    assert response.headers["location"] == "/jobs/abc?x=1"
+
+
+@pytest.mark.parametrize("path", ["/", "/jobs/abc", "/app.js", "/app.css", "/config.js"])
+async def test_app_files_are_revalidated(client, path):
+    assert (await client.get(path)).headers["cache-control"] == "no-cache"
+
+
 async def test_config_points_the_page_at_its_own_origin(client):
-    assert (await client.get("/config.js")).text.strip() == 'window.SEEDCRAWL_API = "";'
+    response = await client.get("/config.js")
+    assert response.headers["content-type"].startswith("text/javascript")
+    assert response.text.splitlines() == [
+        'window.SEEDCRAWL_API = "";', 'window.SEEDCRAWL_MODE = "api";', "window.SEEDCRAWL_OPEN = false;",
+    ]
+
+
+async def test_config_carries_optional_settings_as_json_strings():
+    readme = 'https://example.org/README.md"</script>'
+    async with await page_client(open_access=True, example_job="QiW2eO25mbOS2F9RWzeIVw",
+                                 readme_url=readme) as http:
+        lines = (await http.get("/config.js")).text.splitlines()
+    assert "window.SEEDCRAWL_OPEN = true;" in lines
+    assert 'window.SEEDCRAWL_README = "https://example.org/README.md\\"</script>";' in lines
+    assert 'window.SEEDCRAWL_EXAMPLE_JOB = "QiW2eO25mbOS2F9RWzeIVw";' in lines
+
+
+def test_vendor_files_match_their_recorded_hashes():
+    readme = (STATIC / "vendor" / "README.md").read_text()
+    recorded = dict(re.findall(r"\| (\S+\.js) \| \S+ \| ([0-9a-f]{64}) \|", readme))
+    files = sorted(path.name for path in (STATIC / "vendor").glob("*.js"))
+    assert sorted(recorded) == files
+    for name in files:
+        assert hashlib.sha256((STATIC / "vendor" / name).read_bytes()).hexdigest() == recorded[name], name
 
 
 async def test_unknown_paths_keep_the_api_error_shape(client):

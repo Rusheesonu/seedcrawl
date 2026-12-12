@@ -46,7 +46,21 @@ class JobRejected(ValueError):
 
 
 class TooManyJobs(JobRejected):
-    """The key already has its maximum number of queued or running jobs."""
+    """The key, or the open demo, already has its maximum number of queued or running jobs."""
+
+
+@dataclass(frozen=True)
+class OpenLimits:
+    """Limits on jobs started without a key: in all, and from any one client address."""
+
+    total: int
+    per_client: int = 1
+
+
+# First key of the transaction lock that makes open requests take turns,
+# distinct from the other 0x5EEDx advisory lock namespaces.
+OPEN_JOBS_LOCK_NAMESPACE = 0x5EEE0
+NUMBER_WORDS = {1: "One", 2: "Two", 3: "Three", 4: "Four", 5: "Five"}
 
 
 def create_job(
@@ -57,11 +71,14 @@ def create_job(
     budget: Budget,
     mode: str = "priority",
     expand_search: bool = False,
+    client_ip: str | None = None,
+    open_limits: OpenLimits | None = None,
 ) -> str:
     """Validate the request, store the job as queued and enqueue its seeds.
 
     Each seed's domain is recorded as relevant with hops 0, so it is never
-    judged and its links count as relevant inlinks. Raises JobRejected.
+    judged and its links count as relevant inlinks. A job without a key is
+    held to open_limits when given. Raises JobRejected.
     """
     seed_urls = _valid_seeds(seeds)
     _check_request(looking_for, budget, mode)
@@ -69,14 +86,16 @@ def create_job(
     with conn.transaction():
         if api_key_id is not None:
             _check_running_jobs(conn, api_key_id)
+        elif open_limits is not None:
+            _check_open_jobs(conn, client_ip, open_limits)
         conn.execute(
             """
             INSERT INTO jobs (id, api_key_id, looking_for, seeds, mode, expand_search,
-                              budget_pages, budget_usd, budget_minutes, status)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued')
+                              budget_pages, budget_usd, budget_minutes, status, client_ip)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued', %s)
             """,
             (job_id, api_key_id, looking_for.strip(), Jsonb(seed_urls), mode, expand_search,
-             budget.pages, budget.usd, budget.minutes),
+             budget.pages, budget.usd, budget.minutes, client_ip if api_key_id is None else None),
         )
         for url in seed_urls:
             _add_seed(conn, job_id, url)
@@ -117,6 +136,24 @@ def _check_running_jobs(conn: psycopg.Connection, api_key_id: int) -> None:
     ).fetchone()[0]
     if active >= MAX_RUNNING_JOBS_PER_KEY:
         raise TooManyJobs(f"at most {MAX_RUNNING_JOBS_PER_KEY} jobs may run at once per key")
+
+
+def _check_open_jobs(conn: psycopg.Connection, client_ip: str | None, limits: OpenLimits) -> None:
+    # One open request at a time, so two cannot both take the last slot.
+    conn.execute("SELECT pg_advisory_xact_lock(%s, 0)", (OPEN_JOBS_LOCK_NAMESPACE,))
+    total, from_client = conn.execute(
+        """
+        SELECT count(*), count(*) FILTER (WHERE client_ip = %s)
+        FROM jobs WHERE api_key_id IS NULL AND status IN ('queued', 'running')
+        """,
+        (client_ip,),
+    ).fetchone()
+    if total >= limits.total:
+        count = NUMBER_WORDS.get(limits.total, str(limits.total))
+        noun = "crawl is" if limits.total == 1 else "crawls are"
+        raise TooManyJobs(f"{count} open {noun} already running. Try again in a few minutes.")
+    if from_client >= limits.per_client:
+        raise TooManyJobs("You already have an open crawl running. Try again when it finishes.")
 
 
 def _add_seed(conn: psycopg.Connection, job_id: str, url: str) -> None:
