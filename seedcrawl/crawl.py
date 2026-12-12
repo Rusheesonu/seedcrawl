@@ -12,6 +12,11 @@ phases:
 3. One transaction records everything the lease found and marks it done with
    `frontier.commit`. If the lease was fenced out, that transaction is rolled
    back whole, so a stale worker never writes a result.
+
+While phases 1 and 2 run, the lease (and with it the hold on the host) is
+renewed every lease_seconds / 3, so a slow fetch or a slow model call does not
+let the janitor hand the URL, or the host, to another worker. A renewal that
+finds the lease gone means we were fenced out, and the work is cancelled.
 """
 
 import asyncio
@@ -40,6 +45,7 @@ logger = logging.getLogger(__name__)
 CURVE_EVERY_PAGES = 50
 SIMHASH_MIN_WORDS = 100
 RESULT_WRITE_ATTEMPTS = 3
+DNS_TIMEOUT_SECONDS = 10.0
 # Peer pages are picked because their path or anchor names a list of
 # partners or stockists, so they score as a full anchor match.
 PEER_PAGE_MATCH = 1.0
@@ -53,6 +59,8 @@ class CrawlSettings:
     daily_cap: Decimal = Decimal("10.00")
     idle_sleep: tuple[float, float] = (0.2, 0.5)
     janitor_interval: float = 1.0
+    # Hard ceiling on one lease's network work, renewals included.
+    max_lease_seconds: float = 300.0
 
 
 @dataclass(frozen=True)
@@ -103,13 +111,49 @@ class Crawler:
         await self._db(frontier.fail, lease, error, self.settings.host_delay)
 
     async def process(self, lease: Lease, worker_id: str) -> bool:
-        """Do the lease's work and record it. Returns False if the lease was fenced out."""
+        """Do the lease's work, keeping the lease alive, then record it.
+
+        Returns False when nothing was recorded: the lease was fenced out
+        (before or during the result write), or the work ran past
+        max_lease_seconds and the URL was given back to the frontier.
+        """
+        work = asyncio.create_task(self._work(lease, worker_id))
+        keeper = asyncio.create_task(self._keep_lease(lease, work))
+        try:
+            done, _ = await asyncio.wait({work}, timeout=self.settings.max_lease_seconds)
+        finally:
+            keeper.cancel()
+            work.cancel()
+            await asyncio.gather(keeper, work, return_exceptions=True)
+        if not done:
+            logger.warning("%s ran past %ss, giving it back", lease.url, self.settings.max_lease_seconds)
+            await self.give_back(lease, "lease_time_ceiling")
+            return False
+        if work.cancelled():
+            logger.info("lost the lease on %s mid-work, dropping it", lease.url)
+            return False
+        source, outcome = work.result()
+        return await self._record(lease, source, outcome)
+
+    async def _work(self, lease: Lease, worker_id: str) -> tuple[Source, Outcome]:
         source = await self._db(_load_source, lease)
         if lease.kind == "home":
-            outcome = await self._visit_home(lease, worker_id, source)
-        else:
-            outcome = await self._visit_page(lease, worker_id)
-        await self._db(charge, lease.job_id, 0, outcome.usd)
+            return source, await self._visit_home(lease, worker_id, source)
+        return source, await self._visit_page(lease, worker_id)
+
+    async def _keep_lease(self, lease: Lease, work: asyncio.Task) -> None:
+        while True:
+            await asyncio.sleep(self.settings.lease_seconds / 3)
+            try:
+                renewed = await self._db(frontier.renew, lease, self.settings.lease_seconds)
+            except Exception:
+                logger.exception("could not renew the lease on %s; will retry", lease.url)
+                continue
+            if not renewed:
+                work.cancel()
+                return
+
+    async def _record(self, lease: Lease, source: Source, outcome: Outcome) -> bool:
         committed = await self._db(record_result, lease, source, outcome, self.settings.host_delay)
         if committed:
             await self._db(jobs.stop_if_over_budget, lease.job_id, self.settings.daily_cap)
@@ -137,6 +181,7 @@ class Crawler:
                 text = await self._second_page_text(lease, worker_id, home)
             outcome.verdict, outcome.simhash = await self._judge_text(lease, source, text)
             outcome.usd = Decimal(str(outcome.verdict.usd))
+            await self._db(charge, lease.job_id, 0, outcome.usd)
             outcome.read_links(home)
         return outcome
 
@@ -146,12 +191,15 @@ class Crawler:
         Without this a private address or a dead name would read as "robots",
         because robots.txt cannot be fetched from it either.
         """
+        host = urlsplit(lease.url).hostname
         try:
-            await asyncio.to_thread(check_host, urlsplit(lease.url).hostname)
+            await asyncio.wait_for(asyncio.to_thread(check_host, host), DNS_TIMEOUT_SECONDS)
         except UnsafeHost:
             return Verdict("blocked", 1.0, False, "unsafe_host", 0.0)
         except DnsFailure:
             return Verdict("error", 1.0, False, "dns_failed", 0.0)
+        except TimeoutError:
+            return Verdict("error", 1.0, False, "dns_timeout", 0.0)
         if not await self.fetcher.allowed(lease.url):
             return Verdict("blocked", 1.0, False, "robots", 0.0)
         return None
@@ -232,7 +280,16 @@ def _near_duplicate_domain(conn: psycopg.Connection, job_id: str, fingerprint: i
     rows = conn.execute(
         "SELECT domain, simhash FROM domains WHERE job_id = %s AND simhash IS NOT NULL", (job_id,)
     ).fetchall()
-    return next((domain for domain, stored in rows if near_duplicate(stored & _UINT64, fingerprint)), None)
+    return next((domain for domain, stored in rows if near_duplicate(from_bigint(stored), fingerprint)), None)
+
+
+def to_bigint(fingerprint: int) -> int:
+    """The same 64 bits as a signed value, which is what a Postgres bigint holds."""
+    return fingerprint - (1 << 64) if fingerprint >= 1 << 63 else fingerprint
+
+
+def from_bigint(stored: int) -> int:
+    return stored & _UINT64
 
 
 def charge(conn: psycopg.Connection, job_id: str, pages: int, usd: Decimal) -> None:
@@ -240,14 +297,17 @@ def charge(conn: psycopg.Connection, job_id: str, pages: int, usd: Decimal) -> N
 
     The job row stays locked from the charge to the end of this transaction,
     so the total read back is exactly this charge's and each multiple of 50 is
-    crossed by exactly one caller.
+    crossed by exactly one caller. A finished job still gets charged for work
+    in flight, but its discovery curve has ended.
     """
     if pages == 0 and usd == 0:
         return
     with conn.transaction():
         budget.charge(conn, job_id, pages=pages, usd=usd)
-        total = conn.execute("SELECT pages_fetched FROM jobs WHERE id = %s", (job_id,)).fetchone()[0]
-        if total // CURVE_EVERY_PAGES > (total - pages) // CURVE_EVERY_PAGES:
+        total, running = conn.execute(
+            "SELECT pages_fetched, status = 'running' FROM jobs WHERE id = %s", (job_id,)
+        ).fetchone()
+        if running and total // CURVE_EVERY_PAGES > (total - pages) // CURVE_EVERY_PAGES:
             relevant = conn.execute(
                 "SELECT count(*) FROM domains WHERE job_id = %s AND status = 'relevant' AND hops >= 1",
                 (job_id,),
@@ -260,9 +320,11 @@ def record_result(
 ) -> bool:
     """Write the lease's result and mark it done, all or nothing. False if fenced out.
 
-    Two results that touch the same domains in a different order can deadlock;
-    Postgres aborts one, and since the network work is already done we simply
-    write it again.
+    Deadlocks are an expected path here, not a bug: two results that touch
+    the same domains (claims, inlink bumps) in a different order can deadlock,
+    and Postgres aborts one of them. Links are handled in domain order to make
+    that rare. The network work is already done, so the aborted result is
+    simply written again.
     """
     for _ in range(RESULT_WRITE_ATTEMPTS - 1):
         try:
@@ -276,32 +338,35 @@ def _record_once(
     conn: psycopg.Connection, lease: Lease, source: Source, outcome: Outcome, host_delay: float
 ) -> bool:
     with conn.transaction() as tx:
-        # FOR SHARE makes a concurrent stop_job wait for this transaction, so
-        # it also cancels anything enqueued here; once the job has stopped,
-        # nothing new is enqueued at all.
+        # FOR SHARE orders this result against stop_job and charges, which
+        # update the job row: a concurrent stop_job waits for this commit and
+        # then cancels anything enqueued here, and once the job has stopped
+        # nothing new is enqueued at all. Results that emit events are also
+        # serialised per job by the events lock (db.emit_event), taken last.
         running = conn.execute(
             "SELECT status = 'running' FROM jobs WHERE id = %s FOR SHARE", (lease.job_id,)
         ).fetchone()[0]
         if not frontier.commit(conn, lease, host_delay):
             raise psycopg.Rollback(tx)
+        judged = None
         if outcome.verdict is not None:
-            _save_verdict(conn, lease, outcome)
+            judged = _save_verdict(conn, lease, outcome)
             verdict = outcome.verdict
             source = replace(source, status=verdict.status, confidence=verdict.confidence, is_list=verdict.is_list)
         if running and source.expandable():
             _follow_links(conn, lease, source, outcome.links)
             _enqueue_peers(conn, lease, source, outcome.peers)
         conn.execute("UPDATE fetch_log SET committed = true WHERE lease_token = %s", (lease.token,))
+        if judged is not None:
+            emit_event(conn, lease.job_id, "domain_judged", judged)
         return True
     return False
 
 
-def _save_verdict(conn: psycopg.Connection, lease: Lease, outcome: Outcome) -> None:
+def _save_verdict(conn: psycopg.Connection, lease: Lease, outcome: Outcome) -> dict:
+    """Store the domain's verdict; return the domain_judged event to emit."""
     verdict = outcome.verdict
-    stored_simhash = None
-    if outcome.simhash is not None:
-        # bigint is signed; store the same 64 bits as a signed value.
-        stored_simhash = outcome.simhash - (1 << 64) if outcome.simhash >= 1 << 63 else outcome.simhash
+    stored_simhash = None if outcome.simhash is None else to_bigint(outcome.simhash)
     found_from, hops = conn.execute(
         """
         UPDATE domains
@@ -312,13 +377,11 @@ def _save_verdict(conn: psycopg.Connection, lease: Lease, outcome: Outcome) -> N
         (verdict.status, verdict.confidence, verdict.is_list, verdict.reason, stored_simhash,
          lease.job_id, lease.domain),
     ).fetchone()
-    _emit_judged(conn, lease.job_id, lease.domain, verdict, found_from, hops)
+    return _judged_event(lease.domain, verdict, found_from, hops)
 
 
-def _emit_judged(
-    conn: psycopg.Connection, job_id: str, domain: str, verdict: Verdict, found_from: str | None, hops: int
-) -> None:
-    emit_event(conn, job_id, "domain_judged", {
+def _judged_event(domain: str, verdict: Verdict, found_from: str | None, hops: int) -> dict:
+    return {
         "domain": domain,
         "status": verdict.status,
         "confidence": verdict.confidence,
@@ -326,7 +389,7 @@ def _emit_judged(
         "found_from": found_from,
         "hops": hops,
         "is_list": verdict.is_list,
-    })
+    }
 
 
 def settle_failed_homes(conn: psycopg.Connection) -> int:
@@ -350,7 +413,7 @@ def settle_failed_homes(conn: psycopg.Connection) -> int:
             (verdict.status, verdict.confidence, verdict.is_list, verdict.reason),
         ).fetchall()
         for job_id, domain, found_from, hops in rows:
-            _emit_judged(conn, job_id, domain, verdict, found_from, hops)
+            emit_event(conn, job_id, "domain_judged", _judged_event(domain, verdict, found_from, hops))
     return len(rows)
 
 

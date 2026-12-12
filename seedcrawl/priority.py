@@ -25,6 +25,14 @@ _EXPAND_TOOL = {
 }
 
 
+class TermExpansionError(ValueError):
+    """The model answered but gave no usable terms. `usd` is what that answer cost."""
+
+    def __init__(self, message: str, usd: float):
+        super().__init__(message)
+        self.usd = usd
+
+
 @dataclass(frozen=True)
 class TermExpansion:
     terms: list[str]
@@ -43,11 +51,11 @@ async def expand_terms(looking_for: str, client: ToolCaller) -> TermExpansion:
     )
     raw = result.input.get("terms")
     if not isinstance(raw, list):
-        raise ValueError("term expansion returned no usable terms")
+        raise TermExpansionError("term expansion returned no usable terms", result.usd)
     cleaned = (term.strip().lower() for term in raw if isinstance(term, str))
     unique = dict.fromkeys(term for term in cleaned if term)
     if not unique:
-        raise ValueError("term expansion returned no usable terms")
+        raise TermExpansionError("term expansion returned no usable terms", result.usd)
     return TermExpansion(list(unique)[:MAX_TERMS], result.usd)
 
 

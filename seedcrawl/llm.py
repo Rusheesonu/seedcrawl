@@ -31,7 +31,15 @@ class ToolCaller(Protocol):
 
 
 class JudgeCallError(Exception):
-    """The model call failed after retries, or did not return the forced tool call."""
+    """The model call failed after retries, or did not return the forced tool call.
+
+    `usd` is what the call cost anyway: zero when no response came back, the
+    response's price when it lacked the tool call.
+    """
+
+    def __init__(self, message: str, usd: float = 0.0):
+        super().__init__(message)
+        self.usd = usd
 
 
 def usage_usd(usage) -> float:
@@ -77,4 +85,9 @@ class Client:
         for block in response.content:
             if block.type == "tool_use":
                 return ToolResult(dict(block.input), usage_usd(response.usage))
-        raise JudgeCallError(f"no tool_use block in response for tool {tool['name']}")
+        raise JudgeCallError(
+            f"no tool_use block in response for tool {tool['name']}", usd=usage_usd(response.usage)
+        )
+
+    async def aclose(self) -> None:
+        await self._sdk.close()

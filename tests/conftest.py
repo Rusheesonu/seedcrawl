@@ -9,7 +9,8 @@ TABLES = "api_keys, jobs, domains, frontier, host_clock, fetch_log, events, spen
 
 @pytest.fixture(scope="session")
 def _schema_ready():
-    url = Settings().test_database_url
+    # _env_file=None: tests never read the developer's .env.
+    url = Settings(_env_file=None).test_database_url
     try:
         with connect(url) as setup_conn:
             setup_conn.execute("DROP SCHEMA public CASCADE")

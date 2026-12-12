@@ -229,3 +229,19 @@ def test_short_page_with_marketplace_name_is_parked():
 
 def test_parked_phrase_counts_on_long_page():
     assert rule_verdict(fetched(text="x " * 1500 + "this domain is for sale")).reason == "parked"
+
+
+async def test_client_without_tool_use_block_reports_what_the_call_cost():
+    client, _ = stub_client([SimpleNamespace(type="text", text="hi")])
+    with pytest.raises(llm.JudgeCallError) as failure:
+        await client.tool_call(system="s", prompt="p", tool=TOOL, max_tokens=10)
+    assert failure.value.usd == pytest.approx(100 * 0.10e-6 + 20 * 0.50e-6)
+
+
+async def test_failed_judge_call_keeps_its_cost_on_the_verdict():
+    class PaidFailure:
+        async def tool_call(self, **kwargs):
+            raise llm.JudgeCallError("no tool_use block", usd=0.0003)
+
+    verdict = await judge("t", "a.com", LONG_TEXT, PaidFailure())
+    assert verdict == Verdict("error", 0.0, False, "judge_call_failed", 0.0003)

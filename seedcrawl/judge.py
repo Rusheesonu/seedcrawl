@@ -104,8 +104,8 @@ async def judge(looking_for: str, domain: str, text: str, client: ToolCaller) ->
     )
     try:
         result = await client.tool_call(system=_SYSTEM, prompt=prompt, tool=_VERDICT_TOOL, max_tokens=200)
-    except JudgeCallError:
-        return Verdict("error", 0.0, False, "judge_call_failed", 0.0)
+    except JudgeCallError as exc:
+        return Verdict("error", 0.0, False, "judge_call_failed", exc.usd)
     return _parse(result.input, result.usd)
 
 

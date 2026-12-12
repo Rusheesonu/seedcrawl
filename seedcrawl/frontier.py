@@ -20,7 +20,11 @@ from seedcrawl.priority import inlink_score
 
 logger = logging.getLogger(__name__)
 
+# fail() is called when processing a URL went wrong, so it gives up quickly.
 MAX_ATTEMPTS = 3
+# reap() is called when a worker died or stalled, which is rarely the URL's
+# fault; it only gives up on a URL that keeps killing workers.
+MAX_REAP_ATTEMPTS = 10
 LEASE_CANDIDATES = 8
 # First key of the two-key advisory lock taken per host, so it cannot collide
 # with advisory locks used elsewhere (for example the reaper's).
@@ -234,10 +238,36 @@ def fail(
         _release_host(conn, lease, host_delay)
 
 
+def renew(conn: psycopg.Connection, lease: Lease, lease_seconds: float) -> bool:
+    """Push the lease's expiry, and its hold on the host, lease_seconds from now.
+
+    Returns False if the lease is no longer current (reaped, re-leased or
+    already committed); the caller has been fenced out and must stop.
+    """
+    with conn.transaction():
+        cur = conn.execute(
+            """
+            UPDATE frontier SET lease_expires_at = now() + make_interval(secs => %s)
+            WHERE id = %s AND lease_token = %s AND state = 'leased'
+            """,
+            (lease_seconds, lease.id, lease.token),
+        )
+        if cur.rowcount != 1:
+            return False
+        conn.execute(
+            """
+            UPDATE host_clock SET next_allowed_at = now() + make_interval(secs => %s)
+            WHERE host = %s AND holder = %s
+            """,
+            (lease_seconds, lease.domain, lease.token),
+        )
+    return True
+
+
 def reap(conn: psycopg.Connection) -> int:
     """Return expired leases to the queue; return how many rows changed.
 
-    Rows that have used all their attempts become failed instead. Clearing the
+    Rows leased MAX_REAP_ATTEMPTS times become failed instead. Clearing the
     token is what fences out the worker that held the lease.
     """
     cur = conn.execute(
@@ -247,7 +277,7 @@ def reap(conn: psycopg.Connection) -> int:
             lease_token = NULL, lease_expires_at = NULL, worker_id = NULL
         WHERE state = 'leased' AND lease_expires_at < now()
         """,
-        (MAX_ATTEMPTS,),
+        (MAX_REAP_ATTEMPTS,),
     )
     return cur.rowcount
 

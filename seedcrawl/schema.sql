@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     usd_spent       numeric(10, 6) DEFAULT 0,
     created_at      timestamptz DEFAULT now(),
     started_at      timestamptz,
-    finished_at     timestamptz
+    finished_at     timestamptz,
+    settled_at      timestamptz
 );
 
 CREATE TABLE IF NOT EXISTS domains (

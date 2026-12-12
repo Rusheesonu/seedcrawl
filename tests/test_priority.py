@@ -5,7 +5,7 @@ import pytest
 from seedcrawl import frontier
 from seedcrawl.config import W_INLINK
 from seedcrawl.llm import ToolResult
-from seedcrawl.priority import TermExpansion, expand_terms, priority, text_match
+from seedcrawl.priority import TermExpansion, TermExpansionError, expand_terms, priority, text_match
 from tests.test_frontier import make_job
 
 
@@ -129,3 +129,11 @@ async def test_expand_terms_rejects_unusable_result(payload):
     caller.result = ToolResult(payload, 0.0)
     with pytest.raises(ValueError, match="no usable terms"):
         await expand_terms("x", caller)
+
+
+async def test_expand_terms_failure_carries_the_cost_of_the_call():
+    caller = FakeCaller([])
+    caller.result = ToolResult({"terms": []}, 0.0007)
+    with pytest.raises(TermExpansionError) as failure:
+        await expand_terms("x", caller)
+    assert failure.value.usd == 0.0007

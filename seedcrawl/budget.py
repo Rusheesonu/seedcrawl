@@ -14,9 +14,9 @@ spend.
 from decimal import Decimal
 
 import psycopg
-from psycopg.types.json import Jsonb
 
 from seedcrawl.config import Settings
+from seedcrawl.db import emit_event
 
 _TODAY = "(now() AT TIME ZONE 'utc')::date"
 
@@ -110,8 +110,5 @@ def stop_job(
             "pages_fetched": pages_fetched,
             "usd_spent": str(usd_spent),
         }
-        conn.execute(
-            "INSERT INTO events (job_id, type, payload) VALUES (%s, 'job_finished', %s)",
-            (job_id, Jsonb(payload)),
-        )
+        emit_event(conn, job_id, "job_finished", payload)
     return True

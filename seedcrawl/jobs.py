@@ -25,7 +25,7 @@ from seedcrawl.config import (
 )
 from seedcrawl.db import emit_event
 from seedcrawl.llm import JudgeCallError, ToolCaller
-from seedcrawl.priority import expand_terms
+from seedcrawl.priority import TermExpansionError, expand_terms
 from seedcrawl.urls import canonical_url, registrable_domain
 
 logger = logging.getLogger(__name__)
@@ -132,13 +132,14 @@ async def start_job(
     conn: psycopg.Connection,
     job_id: str,
     client: ToolCaller,
-    daily_cap: Decimal | None = None,
+    daily_cap: Decimal,
 ) -> bool:
     """Expand a queued job's search terms and set it running. True if it started.
 
     Async because term expansion is a model call. The database steps are short
     and run in a thread so the caller's event loop keeps serving leases. A job
-    stopped while its terms were being expanded stays stopped.
+    stopped while its terms were being expanded stays stopped. A failed
+    expansion is still charged for whatever the model call cost.
     """
     looking_for = await asyncio.to_thread(_queued_looking_for, conn, job_id)
     if looking_for is None:
@@ -149,9 +150,9 @@ async def start_job(
         return False
     try:
         expansion = await expand_terms(looking_for, client)
-    except (ValueError, JudgeCallError) as exc:
+    except (TermExpansionError, JudgeCallError) as exc:
         logger.warning("term expansion failed for job %s: %s", job_id, exc)
-        await asyncio.to_thread(stop_job, conn, job_id, "failed", "term_expansion_failed")
+        await asyncio.to_thread(_fail_start, conn, job_id, Decimal(str(exc.usd)))
         return False
     return await asyncio.to_thread(
         _mark_running, conn, job_id, expansion.terms, Decimal(str(expansion.usd))
@@ -163,6 +164,12 @@ def _queued_looking_for(conn: psycopg.Connection, job_id: str) -> str | None:
         "SELECT looking_for FROM jobs WHERE id = %s AND status = 'queued'", (job_id,)
     ).fetchone()
     return row[0] if row else None
+
+
+def _fail_start(conn: psycopg.Connection, job_id: str, usd: Decimal) -> None:
+    with conn.transaction():
+        charge(conn, job_id, usd=usd)
+        stop_job(conn, job_id, "failed", "term_expansion_failed")
 
 
 def _mark_running(conn: psycopg.Connection, job_id: str, terms: list[str], usd: Decimal) -> bool:
@@ -181,9 +188,7 @@ def _mark_running(conn: psycopg.Connection, job_id: str, terms: list[str], usd: 
     return started is not None
 
 
-def stop_if_over_budget(
-    conn: psycopg.Connection, job_id: str, daily_cap: Decimal | None = None
-) -> bool:
+def stop_if_over_budget(conn: psycopg.Connection, job_id: str, daily_cap: Decimal) -> bool:
     """Finish the job as done if it hit a budget or the daily cap. True if this call stopped it."""
     reason = check(conn, job_id, daily_cap)
     return reason is not None and stop_job(conn, job_id, "done", reason)

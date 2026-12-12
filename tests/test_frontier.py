@@ -120,17 +120,50 @@ def test_reap_leaves_live_leases_alone(conn):
     assert row(conn, lease.id)[0] == "leased"
 
 
-def test_reap_fails_after_three_attempts(conn):
+def test_reap_requeues_killed_leases_until_the_poison_pill_limit(conn):
+    """A worker kill is not the URL's fault, so reaping allows many more tries than fail()."""
     make_job(conn)
     frontier.enqueue(conn, "j1", "https://a.com/", "a.com", "seed", 1.0)
-    for expected in ("queued", "queued", "failed"):
+    expected = ["queued"] * (frontier.MAX_REAP_ATTEMPTS - 1) + ["failed"]
+    for state_after in expected:
         lease = frontier.lease(conn, "w")
         expire(conn, lease)
         conn.execute("UPDATE host_clock SET next_allowed_at = now() - interval '1s'")
         assert frontier.reap(conn) == 1
         state, _, token, worker, _ = row(conn, lease.id)
-        assert (state, token, worker) == (expected, None, None)
+        assert (state, token, worker) == (state_after, None, None)
     assert frontier.lease(conn, "w") is None
+
+
+def test_renew_extends_lease_and_host_hold(conn):
+    make_job(conn)
+    frontier.enqueue(conn, "j1", "https://a.com/", "a.com", "seed", 1.0)
+    lease = frontier.lease(conn, "w", lease_seconds=5)
+    assert frontier.renew(conn, lease, 600) is True
+    lease_left, host_left = conn.execute(
+        """SELECT extract(epoch FROM f.lease_expires_at - now()), extract(epoch FROM h.next_allowed_at - now())
+           FROM frontier f JOIN host_clock h ON h.host = f.domain WHERE f.id = %s""",
+        (lease.id,),
+    ).fetchone()
+    assert lease_left > 500 and host_left > 500
+
+
+def test_renew_fails_for_a_stale_token(conn):
+    make_job(conn)
+    frontier.enqueue(conn, "j1", "https://a.com/", "a.com", "seed", 1.0)
+    old = frontier.lease(conn, "w1", lease_seconds=5)
+    expire(conn, old)
+    conn.execute("UPDATE host_clock SET next_allowed_at = now() - interval '1s'")
+    frontier.reap(conn)
+    new = frontier.lease(conn, "w2", lease_seconds=5)
+    assert frontier.renew(conn, old, 600) is False
+    host_left = conn.execute(
+        "SELECT extract(epoch FROM next_allowed_at - now()) FROM host_clock WHERE host = 'a.com'"
+    ).fetchone()[0]
+    assert host_left < 10
+    assert frontier.renew(conn, new, 600) is True
+    frontier.commit(conn, new)
+    assert frontier.renew(conn, new, 600) is False
 
 
 def test_commit_twice_is_fenced(conn):
