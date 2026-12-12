@@ -2,6 +2,7 @@
 
 import math
 import re
+from functools import lru_cache
 from dataclasses import dataclass
 
 from seedcrawl.config import MAX_HOPS, W_ANCHOR, W_HOPS, W_INLINK, W_PARENT
@@ -40,10 +41,24 @@ async def expand_terms(looking_for: str, client: ToolCaller) -> TermExpansion:
     result = await client.tool_call(
         system=_EXPAND_SYSTEM, prompt=prompt, tool=_EXPAND_TOOL, max_tokens=600
     )
-    raw = result.input.get("terms", [])
+    raw = result.input.get("terms")
+    if not isinstance(raw, list):
+        raise ValueError("term expansion returned no usable terms")
     cleaned = (term.strip().lower() for term in raw if isinstance(term, str))
     unique = dict.fromkeys(term for term in cleaned if term)
+    if not unique:
+        raise ValueError("term expansion returned no usable terms")
     return TermExpansion(list(unique)[:MAX_TERMS], result.usd)
+
+
+@lru_cache(maxsize=512)
+def _term_pattern(term: str) -> re.Pattern[str]:
+    """Match the term when not embedded in a longer word; spaces match any whitespace.
+
+    Lookarounds instead of \\b so terms like "c++" and "c#" still match.
+    """
+    body = r"\s+".join(re.escape(part) for part in term.split())
+    return re.compile(rf"(?<!\w){body}(?!\w)", re.IGNORECASE)
 
 
 def text_match(terms: list[str], text: str) -> float:
@@ -58,12 +73,13 @@ def text_match(terms: list[str], text: str) -> float:
     for term in terms:
         weight = PHRASE_WEIGHT if " " in term else 1
         total += weight
-        if re.search(rf"\b{re.escape(term)}\b", text, re.IGNORECASE):
+        if _term_pattern(term).search(text):
             hits += weight
     return min(1.0, hits / (FULL_SCORE_SHARE * total))
 
 
 def inlink_score(inlinks_relevant: int) -> float:
+    """Diminishing-returns score in [0, 1] that saturates at 7 relevant inlinks."""
     return min(1.0, math.log2(1 + inlinks_relevant) / 3)
 
 

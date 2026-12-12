@@ -111,3 +111,21 @@ def test_inlink_in_fifo_job_only_counts(conn):
     frontier.add_relevant_inlink(conn, "j1", "a.com")
     assert home_priority(conn, "a.com") == 0
     assert conn.execute("SELECT inlinks_relevant FROM domains").fetchone()[0] == 1
+
+
+def test_text_match_terms_with_punctuation():
+    assert text_match(["c++"], "I write c++ daily") == 1.0
+    assert text_match(["c#"], "senior C# developer") == 1.0
+    assert text_match(["java"], "I write javascript") == 0.0
+
+
+def test_text_match_phrase_across_newline():
+    assert text_match(["single origin"], "single\n  origin beans") == 1.0
+
+
+@pytest.mark.parametrize("payload", [{"terms": "coffee"}, {"terms": None}, {}, {"terms": []}, {"terms": [1, " "]}])
+async def test_expand_terms_rejects_unusable_result(payload):
+    caller = FakeCaller([])
+    caller.result = ToolResult(payload, 0.0)
+    with pytest.raises(ValueError, match="no usable terms"):
+        await expand_terms("x", caller)
