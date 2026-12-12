@@ -8,8 +8,9 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 _TRACKING_PARAMS = {"fbclid", "gclid"}
 
 # An empty suffix_list_urls tuple makes tldextract use its bundled snapshot
-# and never fetch the live list.
-_extract = TLDExtract(suffix_list_urls=(), cache_dir=None)
+# and never fetch the live list. Private suffixes keep sites hosted on shared
+# platforms (someshop.github.io) distinct from each other.
+_extract = TLDExtract(suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True)
 
 
 def canonical_url(url: str, base: str | None = None) -> str | None:
@@ -21,11 +22,24 @@ def canonical_url(url: str, base: str | None = None) -> str | None:
         return None
     if parts.scheme not in _DEFAULT_PORTS or not host:
         return None
+    host = _normalise_host(host)
+    if host is None:
+        return None
     if ":" in host:
         host = f"[{host}]"
     if port is not None and port != _DEFAULT_PORTS[parts.scheme]:
         host = f"{host}:{port}"
     return urlunsplit((parts.scheme, host, parts.path or "/", _clean_query(parts.query), ""))
+
+
+def _normalise_host(host: str) -> str | None:
+    host = host.rstrip(".")
+    if not host:
+        return None
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return None
 
 
 def _clean_query(query: str) -> str:
@@ -47,13 +61,13 @@ def registrable_domain(url: str) -> str | None:
         host = urlsplit(url).hostname
     except ValueError:
         return None
-    if not host:
+    host = _normalise_host(host) if host else None
+    if host is None:
         return None
     result = _extract(host)
     if not result.suffix or not result.domain:
         return None
-    domain = f"{result.domain}.{result.suffix}"
-    return domain.removeprefix("www.")
+    return f"{result.domain}.{result.suffix}"
 
 
 @lru_cache(maxsize=1)
@@ -64,6 +78,9 @@ def _blocklist() -> frozenset[str]:
 
 
 def is_blocked_domain(domain: str) -> bool:
-    labels = domain.strip().strip(".").lower().split(".")
+    host = _normalise_host(domain.strip().lower())
+    if host is None:
+        return False
+    labels = host.split(".")
     blocklist = _blocklist()
     return any(".".join(labels[i:]) in blocklist for i in range(len(labels)))

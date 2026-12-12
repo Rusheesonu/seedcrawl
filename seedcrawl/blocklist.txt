@@ -77,7 +77,6 @@ azureedge.net
 jsdelivr.net
 unpkg.com
 cdnjs.com
-cdnjs.cloudflare.com
 gstatic.com
 googleusercontent.com
 googleapis.com
