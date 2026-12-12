@@ -308,3 +308,34 @@ def test_concurrent_reap_vs_commit_exactly_one_wins(conn, _schema_ready):
     assert not errors
     assert (out["reap"] == 1) != out["commit"]
     assert row(conn, lease.id)[0] == ("queued" if out["reap"] == 1 else "done")
+
+
+def test_stale_candidate_is_skipped_and_its_host_freed(conn, monkeypatch):
+    make_job(conn)
+    frontier.enqueue(conn, "j1", "https://a.com/", "a.com", "seed", 0.9)
+    frontier.enqueue(conn, "j1", "https://b.com/", "b.com", "seed", 0.1)
+    taken = frontier.lease(conn, "peer")
+    assert taken.url == "https://a.com/"
+    conn.execute("UPDATE host_clock SET next_allowed_at = now() - interval '1s'")
+    # Simulate the race window: the candidate step still returns the row the
+    # peer has since leased.
+    monkeypatch.setattr(
+        frontier,
+        "_CANDIDATES",
+        "SELECT id, job_id, url, domain, kind FROM frontier ORDER BY id LIMIT %s",
+    )
+    got = frontier.lease(conn, "w")
+    assert got.url == "https://b.com/"
+    assert row(conn, taken.id)[:3] == ("leased", 1, taken.token)
+    holders = dict(conn.execute("SELECT host, holder FROM host_clock").fetchall())
+    assert holders["a.com"] is None
+
+
+def test_hot_host_held_by_live_lease_does_not_hide_other_hosts(conn):
+    make_job(conn)
+    for i in range(20):
+        frontier.enqueue(conn, "j1", f"https://a.com/{i}", "a.com", "expand", 1.0)
+    frontier.enqueue(conn, "j1", "https://b.com/", "b.com", "expand", 0.1)
+    assert frontier.lease(conn, "w1").domain == "a.com"
+    assert frontier.lease(conn, "w2").url == "https://b.com/"
+    assert frontier.lease(conn, "w3") is None

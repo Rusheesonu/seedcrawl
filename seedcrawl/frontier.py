@@ -66,11 +66,13 @@ def enqueue(
 # queued pages from filling every candidate slot with rows we cannot lease.
 # FOR UPDATE cannot be combined with DISTINCT, so the rows are picked in the
 # subquery and then locked by id in the outer query; SKIP LOCKED there passes
-# over any row a peer is leasing right now.
+# over any row a peer is leasing right now. The state check is repeated on the
+# outer row because FOR UPDATE re-evaluates only that relation's own quals
+# after waiting for a lock; the subquery conditions are not re-checked.
 _CANDIDATES = """
     SELECT f.id, f.job_id, f.url, f.domain, f.kind
     FROM frontier f
-    WHERE f.id IN (
+    WHERE f.state = 'queued' AND f.id IN (
         SELECT DISTINCT ON (f2.domain) f2.id
         FROM frontier f2
         JOIN jobs j ON j.id = f2.job_id AND j.status = 'running'
@@ -101,7 +103,8 @@ _MARK_LEASED = """
     SET state = 'leased', attempts = attempts + 1, worker_id = %s,
         lease_token = %s,
         lease_expires_at = now() + make_interval(secs => %s)
-    WHERE id = %s
+    WHERE id = %s AND state = 'queued'
+    RETURNING id
 """
 
 
@@ -145,9 +148,23 @@ def lease(conn: psycopg.Connection, worker_id: str, lease_seconds: int = 60) -> 
             ).fetchone()
             if claimed is None:
                 continue
-            conn.execute(_MARK_LEASED, (worker_id, token, lease_seconds, frontier_id))
+            marked = conn.execute(
+                _MARK_LEASED, (worker_id, token, lease_seconds, frontier_id)
+            ).fetchone()
+            if marked is None:
+                # A peer took this row after our snapshot. Give the host back
+                # so it is never held without a lease, and try the next one.
+                _free_host(conn, domain, token)
+                continue
             return Lease(frontier_id, job_id, url, domain, kind, token)
     return None
+
+
+def _free_host(conn: psycopg.Connection, domain: str, token: UUID) -> None:
+    conn.execute(
+        "UPDATE host_clock SET next_allowed_at = now(), holder = NULL WHERE host = %s AND holder = %s",
+        (domain, token),
+    )
 
 
 def _release_host(conn: psycopg.Connection, lease: Lease, host_delay: float) -> None:
