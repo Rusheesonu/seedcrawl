@@ -40,6 +40,18 @@ class Settings(BaseSettings):
     brave_api_key: SecretStr | None = None
     daily_usd_cap: Decimal = Decimal("10.00")
     public_base_url: str = "http://localhost:8000"
+    # Where the watch page lives; empty means the API's own public URL.
+    watch_base_url: str = ""
+    # Comma-separated origins allowed to call the API from a browser; empty allows none.
+    cors_origins: str = ""
+
+    @property
+    def watch_url_base(self) -> str:
+        return (self.watch_base_url or self.public_base_url).rstrip("/")
+
+    @property
+    def allowed_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     @property
     def user_agent(self) -> str:

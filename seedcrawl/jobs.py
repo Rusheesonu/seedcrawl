@@ -45,6 +45,10 @@ class JobRejected(ValueError):
     """The request breaks one of the per-job or per-key limits."""
 
 
+class TooManyJobs(JobRejected):
+    """The key already has its maximum number of queued or running jobs."""
+
+
 def create_job(
     conn: psycopg.Connection,
     api_key_id: int | None,
@@ -112,7 +116,7 @@ def _check_running_jobs(conn: psycopg.Connection, api_key_id: int) -> None:
         (api_key_id,),
     ).fetchone()[0]
     if active >= MAX_RUNNING_JOBS_PER_KEY:
-        raise JobRejected(f"at most {MAX_RUNNING_JOBS_PER_KEY} jobs may run at once per key")
+        raise TooManyJobs(f"at most {MAX_RUNNING_JOBS_PER_KEY} jobs may run at once per key")
 
 
 def _add_seed(conn: psycopg.Connection, job_id: str, url: str) -> None:

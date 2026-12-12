@@ -1,0 +1,263 @@
+"""The public HTTP API.
+
+Endpoints are plain `def` functions, which FastAPI runs in its threadpool, so
+they use the synchronous connection pool. The event stream is the exception:
+it polls from an async generator, one short threaded query at a time, and holds
+no connection while it sleeps. The API never calls the model; the janitor
+starts queued jobs.
+"""
+
+import asyncio
+import json
+import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
+from decimal import Decimal
+from typing import Annotated
+
+import psycopg
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+
+from seedcrawl import keys, queries
+from seedcrawl.budget import stop_job
+from seedcrawl.config import (
+    MAX_MINUTES_PER_JOB,
+    MAX_PAGES_PER_JOB,
+    MAX_SEEDS_PER_JOB,
+    MAX_USD_PER_JOB,
+    Settings,
+)
+from seedcrawl.db import pool as open_pool
+from seedcrawl.jobs import Budget, JobRejected, TooManyJobs, create_job
+from seedcrawl.urls import canonical_url
+
+POLL_SECONDS = 0.5
+KEEPALIVE_SECONDS = 15.0
+
+ABOUT_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>About seedcrawl</title>
+<style>body{font:16px/1.6 system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem}</style>
+</head>
+<body>
+<h1>About seedcrawl</h1>
+<p>seedcrawl is a small crawler I run to find websites that match a description. Someone gives it a few
+starting sites and says what they are looking for, and it follows links outward, reads a few pages from each
+new site, and decides whether the site fits.</p>
+<p>It respects robots.txt. It fetches one page at a time from any one site and waits between requests, so it
+should not load your server. It reads at most a small number of pages per site.</p>
+<h2>Blocking it</h2>
+<p>Add this to your robots.txt and it will not fetch anything from your site:</p>
+<pre>User-agent: seedcrawl
+Disallow: /</pre>
+<p>Contact: see the project README</p>
+</body>
+</html>
+"""
+
+
+class BudgetIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pages: int = Field(ge=1, le=MAX_PAGES_PER_JOB)
+    usd: Decimal = Field(gt=0, le=Decimal(str(MAX_USD_PER_JOB)), decimal_places=4)
+    minutes: int = Field(ge=1, le=MAX_MINUTES_PER_JOB)
+
+
+class DiscoverIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    seeds: list[str] = Field(min_length=1, max_length=MAX_SEEDS_PER_JOB)
+    looking_for: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=300)]
+    budget: BudgetIn
+
+    @field_validator("seeds")
+    @classmethod
+    def canonical_seeds(cls, seeds: list[str]) -> list[str]:
+        urls = []
+        for seed in seeds:
+            url = canonical_url(seed)
+            if url is None:
+                raise ValueError(f"not an http(s) url: {seed!r}")
+            urls.append(url)
+        return list(dict.fromkeys(urls))
+
+
+def get_conn(request: Request) -> Iterator[psycopg.Connection]:
+    with request.app.state.pool.connection() as conn:
+        yield conn
+
+
+Conn = Annotated[psycopg.Connection, Depends(get_conn)]
+
+
+def current_key_id(conn: Conn, authorization: Annotated[str | None, Header()] = None) -> int:
+    scheme, _, token = (authorization or "").partition(" ")
+    key_id = keys.find_key_id(conn, token.strip()) if scheme.lower() == "bearer" and token else None
+    if key_id is None:
+        raise HTTPException(401, "missing or invalid API key", headers={"WWW-Authenticate": "Bearer"})
+    return key_id
+
+
+KeyId = Annotated[int, Depends(current_key_id)]
+
+
+def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
+    settings = settings or Settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        owned = app.state.pool is None
+        if owned:
+            app.state.pool = open_pool(settings.database_url)
+        yield
+        if owned:
+            app.state.pool.close()
+
+    app = FastAPI(title="seedcrawl", lifespan=lifespan)
+    app.state.pool = pool
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.allowed_origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+
+    @app.get("/healthz")
+    def healthz(request: Request):
+        try:
+            with request.app.state.pool.connection(timeout=2) as conn:
+                conn.execute("SELECT 1")
+        except Exception:
+            return JSONResponse({"ok": False}, status_code=503)
+        return {"ok": True}
+
+    @app.get("/about", response_class=HTMLResponse)
+    def about() -> str:
+        return ABOUT_HTML
+
+    @app.post("/v1/discover", status_code=201)
+    def discover(body: DiscoverIn, conn: Conn, key_id: KeyId):
+        if queries.spent_today(conn) >= settings.daily_usd_cap:
+            raise HTTPException(503, "The daily spend cap is reached. Try again after 00:00 UTC.")
+        budget = Budget(body.budget.pages, body.budget.usd, body.budget.minutes)
+        try:
+            job_id = create_job(conn, key_id, body.seeds, body.looking_for, budget)
+        except TooManyJobs as exc:
+            raise HTTPException(429, str(exc)) from exc
+        except JobRejected as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {
+            "job_id": job_id,
+            "watch_url": f"{settings.watch_url_base}/jobs/{job_id}",
+            "status": "queued",
+        }
+
+    @app.get("/v1/jobs/{job_id}")
+    def job_status(job_id: str, conn: Conn):
+        job = _existing_job(conn, job_id)
+        counts = queries.domain_counts(conn, job_id)
+        counters = {
+            "pages_fetched": job["pages_fetched"],
+            "candidates": counts.get("candidate", 0) + counts.get("judging", 0),
+            "relevant": counts.get("relevant", 0),
+            "irrelevant": counts.get("irrelevant", 0),
+            "blocked": counts.get("blocked", 0),
+            "unreadable": counts.get("unreadable", 0),
+        }
+        curve = queries.curve_points(conn, job_id)
+        if job["status"] in queries.FINISHED:
+            curve.append({"pages": job["pages_fetched"], "relevant": counters["relevant"]})
+        return {
+            "status": job["status"],
+            "stop_reason": job["stop_reason"],
+            "settled": job["settled"],
+            "looking_for": job["looking_for"],
+            "seeds": job["seeds"],
+            "budget": {"pages": job["pages"], "usd": str(job["usd"]), "minutes": job["minutes"]},
+            "counters": counters,
+            "usd_spent": str(job["usd_spent"]),
+            "curve": curve,
+            "started_at": job["started_at"],
+            "finished_at": job["finished_at"],
+        }
+
+    @app.get("/v1/jobs/{job_id}/domains")
+    def job_domains(
+        job_id: str,
+        conn: Conn,
+        status: Annotated[str, Query(pattern="^(" + "|".join(queries.DOMAIN_STATUSES) + ")$")] = "relevant",
+        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ):
+        _existing_job(conn, job_id)
+        items, total = queries.list_domains(conn, job_id, status, limit, offset)
+        return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+    @app.post("/v1/jobs/{job_id}/stop")
+    def stop(job_id: str, conn: Conn, key_id: KeyId):
+        job = _existing_job(conn, job_id)
+        if job["api_key_id"] != key_id:
+            raise HTTPException(403, "this job belongs to another key")
+        stop_job(conn, job_id, "stopped", "user_stop")
+        current = queries.job_row(conn, job_id)
+        return {"status": current["status"], "stop_reason": current["stop_reason"]}
+
+    @app.get("/v1/jobs/{job_id}/events")
+    async def job_events(
+        job_id: str,
+        request: Request,
+        last_event_id: Annotated[str | None, Header()] = None,
+    ):
+        pool = request.app.state.pool
+        if not await asyncio.to_thread(_job_exists, pool, job_id):
+            raise HTTPException(404, "unknown job")
+        cursor = int(last_event_id) if last_event_id and last_event_id.isdigit() else 0
+        return StreamingResponse(
+            _event_stream(pool, job_id, cursor),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    return app
+
+
+def _existing_job(conn: psycopg.Connection, job_id: str) -> dict:
+    job = queries.job_row(conn, job_id)
+    if job is None:
+        raise HTTPException(404, "unknown job")
+    return job
+
+
+def _job_exists(pool, job_id: str) -> bool:
+    with pool.connection() as conn:
+        return queries.job_row(conn, job_id) is not None
+
+
+def _fetch_events(pool, job_id: str, cursor: int) -> list[tuple[int, str, dict]]:
+    with pool.connection() as conn:
+        return queries.events_after(conn, job_id, cursor)
+
+
+async def _event_stream(pool, job_id: str, cursor: int) -> AsyncIterator[str]:
+    """Yield server-sent events after `cursor`, ending once job_settled has been sent."""
+    last_sent = time.monotonic()
+    while True:
+        for event_id, event_type, payload in await asyncio.to_thread(
+            _fetch_events, pool, job_id, cursor
+        ):
+            cursor = event_id
+            last_sent = time.monotonic()
+            yield f"id: {event_id}\nevent: {event_type}\ndata: {json.dumps(payload)}\n\n"
+            if event_type == "job_settled":
+                return
+        if time.monotonic() - last_sent >= KEEPALIVE_SECONDS:
+            last_sent = time.monotonic()
+            yield ": keepalive\n\n"
+        await asyncio.sleep(POLL_SECONDS)

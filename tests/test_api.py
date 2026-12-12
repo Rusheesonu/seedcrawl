@@ -1,0 +1,439 @@
+"""The HTTP API against real Postgres, called in process through httpx's ASGI transport."""
+
+import json
+import threading
+from decimal import Decimal
+
+import httpx
+import pytest
+
+from seedcrawl import db, jobs, keys
+from seedcrawl.api import create_app
+from seedcrawl.config import Settings
+from seedcrawl.jobs import Budget
+from seedcrawl.llm import ToolResult
+
+ALLOWED_ORIGIN = "https://ui.example.org"
+BODY = {
+    "seeds": ["https://lanternhq.com/"],
+    "looking_for": "independent coffee roasters",
+    "budget": {"pages": 100, "usd": "0.50", "minutes": 5},
+}
+
+
+class ExpandingCaller:
+    async def tool_call(self, *, system, prompt, tool, max_tokens):
+        return ToolResult({"terms": ["coffee", "roaster"]}, 0.0)
+
+
+@pytest.fixture
+def settings(_schema_ready):
+    return Settings(
+        _env_file=None,
+        database_url=_schema_ready,
+        cors_origins=ALLOWED_ORIGIN,
+        public_base_url="https://api.example.org",
+        watch_base_url="https://ui.example.org/watch",
+        daily_usd_cap=Decimal("10"),
+    )
+
+
+@pytest.fixture
+def pool(_schema_ready, conn):
+    pool = db.pool(_schema_ready, size=2)
+    yield pool
+    pool.close()
+
+
+@pytest.fixture
+async def client(settings, pool):
+    transport = httpx.ASGITransport(app=create_app(settings, pool))
+    async with httpx.AsyncClient(transport=transport, base_url="http://api") as http:
+        yield http
+
+
+@pytest.fixture
+def key(conn):
+    return keys.create_key(conn, "tests")
+
+
+def auth(key: str) -> dict:
+    return {"Authorization": f"Bearer {key}"}
+
+
+def make_job(conn, key: str | None = None, seeds=("https://lanternhq.com/",)) -> str:
+    key_id = keys.find_key_id(conn, key) if key else None
+    return jobs.create_job(conn, key_id, list(seeds), "coffee roasters", Budget(100, Decimal("1"), 5))
+
+
+def add_domain(conn, job_id, domain, status="relevant", hops=1, confidence=0.9, is_list=False):
+    conn.execute(
+        """
+        INSERT INTO domains (job_id, domain, status, confidence, reason, found_from, hops, is_list)
+        VALUES (%s, %s, %s, %s, 'sells beans', 'lanternhq.com', %s, %s)
+        """,
+        (job_id, domain, status, confidence, hops, is_list),
+    )
+
+
+def parse_sse(text: str) -> list[dict]:
+    frames = []
+    for block in text.strip().split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in block.splitlines() if not line.startswith(":"))
+        if fields:
+            frames.append(fields)
+    return frames
+
+
+# keys
+
+
+def test_create_key_stores_only_the_hash(conn):
+    key = keys.create_key(conn, "demo")
+    assert key.startswith("sc_") and len(key) > 40
+    stored = conn.execute("SELECT name, key_hash FROM api_keys").fetchall()
+    assert stored == [("demo", keys.hash_key(key))]
+    assert key not in stored[0]
+
+
+def test_find_key_id_rejects_unknown_keys(conn):
+    key = keys.create_key(conn, "demo")
+    assert keys.find_key_id(conn, key) == 1
+    assert keys.find_key_id(conn, key + "x") is None
+
+
+def test_list_keys_never_shows_the_hash(conn):
+    keys.create_key(conn, "demo")
+    (row,) = keys.list_keys(conn)
+    assert set(row) == {"id", "name", "created_at"}
+
+
+def test_cli_create_prints_the_key_once(monkeypatch, capsys, settings, conn):
+    monkeypatch.setenv("DATABASE_URL", settings.database_url)
+    keys.main(["create", "--name", "cli"])
+    printed = capsys.readouterr().out.strip()
+    assert keys.find_key_id(conn, printed) == 1
+
+
+# discover
+
+
+async def test_discover_creates_a_queued_job(client, conn, key):
+    response = await client.post("/v1/discover", json=BODY, headers=auth(key))
+    assert response.status_code == 201
+    body = response.json()
+    assert body["status"] == "queued"
+    assert body["watch_url"] == f"https://ui.example.org/watch/jobs/{body['job_id']}"
+    status = (await client.get(f"/v1/jobs/{body['job_id']}")).json()
+    assert status["status"] == "queued"
+
+
+async def test_created_job_runs_after_start_job(client, conn, key):
+    job_id = (await client.post("/v1/discover", json=BODY, headers=auth(key))).json()["job_id"]
+    assert await jobs.start_job(conn, job_id, ExpandingCaller(), Decimal("10"))
+    assert (await client.get(f"/v1/jobs/{job_id}")).json()["status"] == "running"
+
+
+async def test_discover_canonicalises_and_dedupes_seeds(client, conn, key):
+    body = {**BODY, "seeds": ["HTTPS://LanternHQ.com", "https://lanternhq.com/"]}
+    job_id = (await client.post("/v1/discover", json=body, headers=auth(key))).json()["job_id"]
+    seeds = (await client.get(f"/v1/jobs/{job_id}")).json()["seeds"]
+    assert seeds == ["https://lanternhq.com/"]
+
+
+async def test_discover_strips_looking_for(client, key):
+    body = {**BODY, "looking_for": "  coffee roasters \n"}
+    job_id = (await client.post("/v1/discover", json=body, headers=auth(key))).json()["job_id"]
+    assert (await client.get(f"/v1/jobs/{job_id}")).json()["looking_for"] == "coffee roasters"
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer sc_nope"}, {"Authorization": "Basic abc"}])
+async def test_discover_needs_a_valid_key(client, headers):
+    response = await client.post("/v1/discover", json=BODY, headers=headers)
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"seeds": []},
+        {"seeds": [f"https://site{i}.com" for i in range(21)]},
+        {"seeds": ["ftp://lanternhq.com/"]},
+        {"seeds": ["not a url"]},
+        {"seeds": ["http://localhost/"]},
+        {"looking_for": "ab"},
+        {"looking_for": "x" * 301},
+        {"looking_for": "   a   "},
+        {"budget": {"pages": 0, "usd": "1", "minutes": 5}},
+        {"budget": {"pages": 5001, "usd": "1", "minutes": 5}},
+        {"budget": {"pages": 10, "usd": "0", "minutes": 5}},
+        {"budget": {"pages": 10, "usd": "3.01", "minutes": 5}},
+        {"budget": {"pages": 10, "usd": "1", "minutes": 0}},
+        {"budget": {"pages": 10, "usd": "1", "minutes": 31}},
+        {"budget": {"pages": 10, "usd": "1", "minutes": 5, "extra": 1}},
+        {"surprise": True},
+    ],
+)
+async def test_discover_rejects_invalid_bodies(client, key, patch):
+    response = await client.post("/v1/discover", json={**BODY, **patch}, headers=auth(key))
+    assert response.status_code == 422
+
+
+async def test_discover_accepts_the_limits(client, key):
+    body = {
+        "seeds": [f"https://site{i}.com" for i in range(20)],
+        "looking_for": "abc",
+        "budget": {"pages": 5000, "usd": "3.00", "minutes": 30},
+    }
+    assert (await client.post("/v1/discover", json=body, headers=auth(key))).status_code == 201
+
+
+async def test_discover_allows_two_active_jobs_per_key(client, key):
+    for _ in range(2):
+        assert (await client.post("/v1/discover", json=BODY, headers=auth(key))).status_code == 201
+    response = await client.post("/v1/discover", json=BODY, headers=auth(key))
+    assert response.status_code == 429
+
+
+async def test_a_finished_job_frees_a_slot(client, conn, key):
+    ids = [(await client.post("/v1/discover", json=BODY, headers=auth(key))).json()["job_id"] for _ in range(2)]
+    await client.post(f"/v1/jobs/{ids[0]}/stop", headers=auth(key))
+    assert (await client.post("/v1/discover", json=BODY, headers=auth(key))).status_code == 201
+
+
+async def test_discover_is_refused_when_the_daily_cap_is_spent(client, conn, key):
+    conn.execute("INSERT INTO spend_daily (day, usd) VALUES ((now() AT TIME ZONE 'utc')::date, 10)")
+    response = await client.post("/v1/discover", json=BODY, headers=auth(key))
+    assert response.status_code == 503
+    assert "daily" in response.json()["detail"]
+
+
+# job status
+
+
+async def test_unknown_job_is_404(client):
+    for path in ("/v1/jobs/nope", "/v1/jobs/nope/domains", "/v1/jobs/nope/events"):
+        assert (await client.get(path)).status_code == 404
+
+
+async def test_job_status_counts_discovered_domains_only(client, conn):
+    job_id = make_job(conn)
+    for i, status in enumerate(["relevant", "relevant", "irrelevant", "blocked", "unreadable",
+                                "candidate", "judging"]):
+        add_domain(conn, job_id, f"d{i}.com", status)
+    conn.execute("UPDATE jobs SET pages_fetched = 7, usd_spent = 0.012 WHERE id = %s", (job_id,))
+    body = (await client.get(f"/v1/jobs/{job_id}")).json()
+    assert body["counters"] == {
+        "pages_fetched": 7, "candidates": 2, "relevant": 2,
+        "irrelevant": 1, "blocked": 1, "unreadable": 1,
+    }
+    assert body["usd_spent"] == "0.012000"
+    assert body["budget"] == {"pages": 100, "usd": "1.0000", "minutes": 5}
+    assert body["settled"] is False and body["finished_at"] is None
+
+
+async def test_curve_ends_with_a_final_point_when_finished(client, conn):
+    from seedcrawl.budget import stop_job
+
+    job_id = make_job(conn)
+    add_domain(conn, job_id, "a.com")
+    db.emit_event(conn, job_id, "curve", {"pages": 50, "relevant": 0})
+    running = (await client.get(f"/v1/jobs/{job_id}")).json()
+    assert running["curve"] == [{"pages": 50, "relevant": 0}]
+    conn.execute("UPDATE jobs SET pages_fetched = 63 WHERE id = %s", (job_id,))
+    stop_job(conn, job_id, "done", "budget_pages")
+    done = (await client.get(f"/v1/jobs/{job_id}")).json()
+    assert done["curve"] == [{"pages": 50, "relevant": 0}, {"pages": 63, "relevant": 1}]
+    assert done["stop_reason"] == "budget_pages"
+
+
+# domains
+
+
+async def test_domains_lists_relevant_discoveries_only(client, conn):
+    job_id = make_job(conn)
+    add_domain(conn, job_id, "b.com", is_list=True)
+    add_domain(conn, job_id, "a.com")
+    add_domain(conn, job_id, "no.com", status="irrelevant")
+    body = (await client.get(f"/v1/jobs/{job_id}/domains")).json()
+    assert [item["domain"] for item in body["items"]] == ["b.com", "a.com"]
+    assert body["items"][0] == {
+        "domain": "b.com", "score": 0.9, "reason": "sells beans", "found_from": "lanternhq.com",
+        "hops": 1, "first_seen": body["items"][0]["first_seen"], "is_list": True,
+    }
+    assert body["total"] == 2
+
+
+async def test_domains_status_filter(client, conn):
+    job_id = make_job(conn)
+    add_domain(conn, job_id, "no.com", status="irrelevant")
+    items = (await client.get(f"/v1/jobs/{job_id}/domains?status=irrelevant")).json()["items"]
+    assert [item["domain"] for item in items] == ["no.com"]
+    assert (await client.get(f"/v1/jobs/{job_id}/domains?status=bogus")).status_code == 422
+
+
+async def test_domains_pagination_is_stable(client, conn):
+    job_id = make_job(conn)
+    for name in "edcba":
+        add_domain(conn, job_id, f"{name}.com")
+    conn.execute("UPDATE domains SET first_seen = now() WHERE job_id = %s", (job_id,))
+    pages = [
+        (await client.get(f"/v1/jobs/{job_id}/domains?limit=2&offset={offset}")).json()
+        for offset in (0, 2, 4)
+    ]
+    names = [item["domain"] for page in pages for item in page["items"]]
+    assert names == ["a.com", "b.com", "c.com", "d.com", "e.com"]
+    assert pages[0]["total"] == 5
+
+
+@pytest.mark.parametrize("query", ["limit=0", "limit=501", "offset=-1"])
+async def test_domains_rejects_bad_paging(client, conn, query):
+    job_id = make_job(conn)
+    assert (await client.get(f"/v1/jobs/{job_id}/domains?{query}")).status_code == 422
+
+
+# stop
+
+
+async def test_stop_is_owner_only_and_idempotent(client, conn, key):
+    other = keys.create_key(conn, "other")
+    job_id = make_job(conn, key)
+    assert (await client.post(f"/v1/jobs/{job_id}/stop")).status_code == 401
+    assert (await client.post(f"/v1/jobs/{job_id}/stop", headers=auth("sc_bad"))).status_code == 401
+    assert (await client.post("/v1/jobs/nope/stop", headers=auth(key))).status_code == 404
+    assert (await client.post(f"/v1/jobs/{job_id}/stop", headers=auth(other))).status_code == 403
+    first = await client.post(f"/v1/jobs/{job_id}/stop", headers=auth(key))
+    second = await client.post(f"/v1/jobs/{job_id}/stop", headers=auth(key))
+    assert first.status_code == second.status_code == 200
+    assert first.json()["status"] == second.json()["status"] == "stopped"
+    reason = conn.execute("SELECT stop_reason FROM jobs WHERE id = %s", (job_id,)).fetchone()[0]
+    assert reason == "user_stop"
+    finished = conn.execute("SELECT count(*) FROM events WHERE type = 'job_finished'").fetchone()[0]
+    assert finished == 1
+
+
+# events
+
+
+async def test_events_replay_in_order_and_close_after_settled(client, conn):
+    job_id = make_job(conn)
+    for i in range(3):
+        db.emit_event(conn, job_id, "domain_judged", {"domain": f"d{i}.com"})
+    db.emit_event(conn, job_id, "job_settled", {"pages_fetched": 3, "usd_spent": "0.1"})
+    response = await client.get(f"/v1/jobs/{job_id}/events")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    frames = parse_sse(response.text)
+    assert [f["event"] for f in frames] == ["domain_judged"] * 3 + ["job_settled"]
+    ids = [int(f["id"]) for f in frames]
+    assert ids == sorted(ids)
+    assert json.loads(frames[0]["data"]) == {"domain": "d0.com"}
+
+
+async def test_events_resume_from_last_event_id(client, conn):
+    job_id = make_job(conn)
+    for i in range(3):
+        db.emit_event(conn, job_id, "domain_judged", {"domain": f"d{i}.com"})
+    db.emit_event(conn, job_id, "job_settled", {})
+    first = parse_sse((await client.get(f"/v1/jobs/{job_id}/events")).text)
+    resumed = await client.get(
+        f"/v1/jobs/{job_id}/events", headers={"Last-Event-ID": first[1]["id"]}
+    )
+    frames = parse_sse(resumed.text)
+    assert [json.loads(f["data"]).get("domain") for f in frames] == ["d2.com", None]
+
+
+async def test_events_ignore_other_jobs_and_bad_cursors(client, conn):
+    job_id, other = make_job(conn), make_job(conn, seeds=("https://other.com/",))
+    db.emit_event(conn, other, "domain_judged", {"domain": "x.com"})
+    db.emit_event(conn, job_id, "job_settled", {})
+    response = await client.get(f"/v1/jobs/{job_id}/events", headers={"Last-Event-ID": "junk"})
+    assert [f["event"] for f in parse_sse(response.text)] == ["job_settled"]
+
+
+async def test_events_stream_waits_for_new_events_until_settled(client, conn, monkeypatch):
+    monkeypatch.setattr("seedcrawl.api.POLL_SECONDS", 0.02)
+    job_id = make_job(conn)
+
+    def later():
+        db.emit_event(conn, job_id, "domain_judged", {"domain": "late.com"})
+        db.emit_event(conn, job_id, "job_settled", {})
+
+    timer = threading.Timer(0.1, later)
+    timer.start()
+    response = await client.get(f"/v1/jobs/{job_id}/events")
+    timer.join()
+    assert [f["event"] for f in parse_sse(response.text)] == ["domain_judged", "job_settled"]
+
+
+async def test_events_send_keepalive_comments(client, conn, monkeypatch):
+    monkeypatch.setattr("seedcrawl.api.POLL_SECONDS", 0.02)
+    monkeypatch.setattr("seedcrawl.api.KEEPALIVE_SECONDS", 0.05)
+    job_id = make_job(conn)
+    timer = threading.Timer(0.3, db.emit_event, (conn, job_id, "job_settled", {}))
+    timer.start()
+    response = await client.get(f"/v1/jobs/{job_id}/events")
+    timer.join()
+    assert ": keepalive" in response.text
+
+
+# health, about, cors
+
+
+async def test_healthz_ok(client):
+    response = await client.get("/healthz")
+    assert response.status_code == 200 and response.json() == {"ok": True}
+
+
+async def test_healthz_503_when_the_database_is_down(settings):
+    class BrokenPool:
+        def connection(self, **kwargs):
+            raise RuntimeError("down")
+
+    app = create_app(settings, BrokenPool())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api") as http:
+        assert (await http.get("/healthz")).status_code == 503
+
+
+async def test_about_page(client):
+    response = await client.get("/about")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "robots.txt" in response.text and "seedcrawl" in response.text
+    assert chr(0x2014) not in response.text
+
+
+def preflight(origin: str):
+    return {
+        "Origin": origin,
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type",
+    }
+
+
+async def test_cors_preflight_from_an_allowed_origin(client):
+    response = await client.options("/v1/discover", headers=preflight(ALLOWED_ORIGIN))
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == ALLOWED_ORIGIN
+    assert "POST" in response.headers["access-control-allow-methods"]
+    assert "authorization" in response.headers["access-control-allow-headers"].lower()
+
+
+async def test_cors_preflight_from_another_origin_is_refused(client):
+    response = await client.options("/v1/discover", headers=preflight("https://evil.example"))
+    assert response.status_code == 400
+    assert "access-control-allow-origin" not in response.headers
+
+
+async def test_cors_headers_on_simple_requests(client):
+    ok = await client.get("/healthz", headers={"Origin": ALLOWED_ORIGIN})
+    other = await client.get("/healthz", headers={"Origin": "https://evil.example"})
+    assert ok.headers["access-control-allow-origin"] == ALLOWED_ORIGIN
+    assert "access-control-allow-origin" not in other.headers
+
+
+async def test_empty_cors_origins_allow_nobody(settings, pool):
+    app = create_app(settings.model_copy(update={"cors_origins": ""}), pool)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api") as http:
+        response = await http.get("/healthz", headers={"Origin": ALLOWED_ORIGIN})
+    assert "access-control-allow-origin" not in response.headers
