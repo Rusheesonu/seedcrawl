@@ -14,6 +14,13 @@ def test_build_copies_the_app_and_writes_the_api_base(tmp_path):
     assert (out / ".nojekyll").is_file()
 
 
+def test_build_can_link_the_readme(tmp_path):
+    out = tmp_path / "site"
+    readme = "https://github.com/someone/seedcrawl/blob/main/README.md"
+    build_pages.main(["--api", "https://api.example.org", "--readme", readme, "--out", str(out)])
+    assert f'window.SEEDCRAWL_README = "{readme}";' in (out / "config.js").read_text()
+
+
 def test_build_replaces_an_old_site(tmp_path):
     out = tmp_path / "site"
     out.mkdir()
