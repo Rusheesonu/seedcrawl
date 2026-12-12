@@ -112,7 +112,7 @@ def check_settings(settings: Settings) -> None:
     missing = []
     if settings.anthropic_api_key is None:
         missing.append("ANTHROPIC_API_KEY")
-    if not os.environ.get("DATABASE_URL"):
+    if "database_url" not in settings.model_fields_set:
         missing.append("DATABASE_URL")
     if missing:
         print(f"missing required environment: {', '.join(missing)}", file=sys.stderr)

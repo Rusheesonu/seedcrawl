@@ -92,7 +92,14 @@ def test_missing_required_settings_exit_with_status_2(monkeypatch, capsys):
     with pytest.raises(SystemExit) as exc:
         serve.check_settings(Settings(anthropic_api_key=None, _env_file=None))
     assert exc.value.code == 2
-    assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "ANTHROPIC_API_KEY" in err and "DATABASE_URL" in err
+
+
+def test_settings_from_the_environment_pass_the_check(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql:///x")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy")
+    serve.check_settings(Settings(_env_file=None))
 
 
 def test_a_failed_second_start_terminates_the_first(monkeypatch):

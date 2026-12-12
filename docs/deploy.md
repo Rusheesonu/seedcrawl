@@ -35,6 +35,7 @@ variables. Hosts that prefer separate processes can use the `Procfile`
    ```
    railway variables \
      --set 'DATABASE_URL=${{Postgres.DATABASE_URL}}' \
+     --set 'RAILWAY_DEPLOYMENT_DRAINING_SECONDS=45' \
      --set 'DAILY_USD_CAP=<usd per day>' \
      --set 'PUBLIC_BASE_URL=https://<your-app>.up.railway.app' \
      --set 'WATCH_BASE_URL=<where the watch page is hosted, optional>' \
@@ -83,7 +84,7 @@ variables. Hosts that prefer separate processes can use the `Procfile`
 
 On a deploy or restart Railway sends SIGTERM and waits before SIGKILL. The
 workers need up to about 45 seconds to finish and hand back their leases, so
-I set `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=45` on the app service. If a
+the variables step above sets `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=45` on the app service. If a
 container is killed anyway, the leases it held are reaped and retried by the
 janitor, so no work is lost.
 
