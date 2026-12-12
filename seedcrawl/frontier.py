@@ -15,7 +15,8 @@ from uuid import UUID, uuid4
 
 import psycopg
 
-from seedcrawl.config import HOST_DELAY_SECONDS
+from seedcrawl.config import HOST_DELAY_SECONDS, W_INLINK
+from seedcrawl.priority import inlink_score
 
 logger = logging.getLogger(__name__)
 
@@ -273,8 +274,35 @@ def claim_domain(
 
 
 def add_relevant_inlink(conn: psycopg.Connection, job_id: str, domain: str) -> None:
-    """Count one more relevant domain linking to `domain`."""
-    conn.execute(
-        "UPDATE domains SET inlinks_relevant = inlinks_relevant + 1 WHERE job_id = %s AND domain = %s",
-        (job_id, domain),
-    )
+    """Count one more relevant domain linking to `domain`.
+
+    In a priority job the extra inlink also raises the domain's priority and
+    that of its queued home row by the exact change in the inlink term, so the
+    stored priority stays equal to what `priority()` would now compute. Rows
+    already leased or done are left alone. FIFO jobs only count the inlink.
+    """
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE domains d SET inlinks_relevant = d.inlinks_relevant + 1
+            FROM jobs j
+            WHERE d.job_id = %s AND d.domain = %s AND j.id = d.job_id
+            RETURNING d.inlinks_relevant, j.mode
+            """,
+            (job_id, domain),
+        ).fetchone()
+        if row is None or row[1] != "priority":
+            return
+        count = row[0]
+        delta = W_INLINK * (inlink_score(count) - inlink_score(count - 1))
+        conn.execute(
+            "UPDATE domains SET priority = COALESCE(priority, 0) + %s WHERE job_id = %s AND domain = %s",
+            (delta, job_id, domain),
+        )
+        conn.execute(
+            """
+            UPDATE frontier SET priority = priority + %s
+            WHERE job_id = %s AND domain = %s AND kind = 'home' AND state = 'queued'
+            """,
+            (delta, job_id, domain),
+        )
