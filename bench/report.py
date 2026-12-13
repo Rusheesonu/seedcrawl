@@ -383,8 +383,10 @@ def plot_curves(curves: dict[str, dict[str, list[list[int]]]], path: Path) -> No
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m bench.report", description=__doc__.splitlines()[0])
-    parser.parse_args(argv)
-    write_report()
+    parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR, help="folder of dated run folders")
+    parser.add_argument("--out-dir", type=Path, default=BENCH_DIR, help="where RESULTS.md, results.json and curves.png go")
+    args = parser.parse_args(argv)
+    write_report(results_dir=args.results_dir, out_dir=args.out_dir)
 
 
 if __name__ == "__main__":

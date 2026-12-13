@@ -786,6 +786,7 @@
     }
   },
   "settings_differ": {},
+  "tuning_note": null,
   "targets": {
     "coffee": {
       "known": 30,
