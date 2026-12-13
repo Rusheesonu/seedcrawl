@@ -23,8 +23,9 @@ from seedcrawl import crawl as crawl_module
 from seedcrawl.crawl import Crawler, CrawlSettings, charge, from_bigint, to_bigint
 from seedcrawl.extract import simhash
 from seedcrawl.config import MAX_HOPS, MAX_PAGES_PER_DOMAIN
-from seedcrawl.fetch import Fetcher, extract_text
+from seedcrawl.fetch import FetchResult, Fetcher, extract_text
 from seedcrawl.jobs import Budget, JobRejected
+from seedcrawl.judge import MIN_READABLE_CHARS
 from seedcrawl.llm import JudgeCallError, ToolResult
 
 WEB = Path(__file__).parent / "fixtures" / "web"
@@ -839,6 +840,71 @@ async def test_job_stopping_before_the_second_page_still_records_the_home(conn, 
     pages = conn.execute("SELECT pages_fetched FROM jobs WHERE id = %s", (job_id,)).fetchone()[0]
     assert conn.execute("SELECT count(*) FROM fetch_log WHERE job_id = %s", (job_id,)).fetchone() == (pages,)
     assert pages == 1
+
+
+class TextRecordingJudge(FakeJudge):
+    """A FakeJudge that also keeps the page text each domain was judged on."""
+
+    def __init__(self):
+        super().__init__()
+        self.texts = {}
+
+    async def tool_call(self, *, system, prompt, tool, max_tokens):
+        match = re.search(r'<page domain="([^"]+)">(.*)</page>', prompt, re.S)
+        if match:
+            self.texts[match.group(1)] = match.group(2)
+        return await super().tool_call(system=system, prompt=prompt, tool=tool, max_tokens=max_tokens)
+
+
+async def lease_thin_home(conn, judge, domain):
+    """A running job whose only queued URL is the homepage of domain, and the lease on it."""
+    job_id = await start_with_seed(conn, judge, SEEDS[0])
+    frontier.claim_domain(conn, job_id, domain, 1, SEEDS[0], "a roaster", 0.5)
+    frontier.enqueue(conn, job_id, f"https://{domain}/", domain, "home", 2.0)
+    conn.execute("UPDATE frontier SET state = 'cancelled' WHERE job_id = %s AND kind = 'seed'", (job_id,))
+    return job_id, frontier.lease(conn, "w", lease_seconds=30)
+
+
+THIN_HOME = "Small batch roastery in a garage."
+ABOUT_TEXT = (
+    "We started roasting in 2019 with a two kilo drum and now sell beans from six farms we buy from "
+    "directly, roasted every Tuesday and shipped within the same week to anywhere in the country."
+)
+assert len(THIN_HOME) < MIN_READABLE_CHARS and len(ABOUT_TEXT) < MIN_READABLE_CHARS
+assert len(f"{THIN_HOME} {ABOUT_TEXT}") >= MIN_READABLE_CHARS
+
+
+async def test_thin_homepage_is_judged_on_its_text_and_the_second_page_together(conn, pool, fake_dns):
+    judge = TextRecordingJudge()
+    job_id, lease = await lease_thin_home(conn, judge, "garage-roast.com")
+    web = FakeWeb()
+    web.pages["garage-roast.com", "/"] = html_page(THIN_HOME)
+    web.pages["garage-roast.com", "/about"] = html_page(ABOUT_TEXT)
+    fetcher = web.fetcher()
+    assert await Crawler(pool, fetcher, judge, SETTINGS).process(lease, "w") is True
+    await fetcher.aclose()
+
+    assert THIN_HOME in judge.texts["garage-roast.com"] and ABOUT_TEXT in judge.texts["garage-roast.com"]
+    assert domain_row(conn, job_id, "garage-roast.com")[0] == "relevant"
+
+
+@pytest.mark.parametrize("about", ["robots", "budget", "unreadable"])
+async def test_second_page_adds_nothing_when_it_cannot_be_read(conn, pool, fake_dns, about):
+    judge = FakeJudge()
+    job_id, lease = await lease_thin_home(conn, judge, "garage-roast.com")
+    web = FakeWeb()
+    home = FetchResult("https://garage-roast.com/", "https://garage-roast.com/", 200, html_page(THIN_HOME),
+                       THIN_HOME, None, None)
+    if about == "robots":
+        web.pages["garage-roast.com", "/robots.txt"] = "User-agent: *\nDisallow: /about\n"
+    if about == "unreadable":
+        web.pages["garage-roast.com", "/about"] = "<html><body><p>Log in</p><input type=\"password\"></body></html>"
+    fetcher = web.fetcher()
+    crawler = Crawler(pool, fetcher, judge, SETTINGS)
+    if about == "budget":
+        conn.execute("UPDATE jobs SET pages_fetched = budget_pages WHERE id = %s", (job_id,))
+    assert await crawler._second_page_text(lease, "w", home) == THIN_HOME
+    await fetcher.aclose()
 
 
 async def test_stale_lease_cannot_reserve_a_page(conn, pool, fake_dns):

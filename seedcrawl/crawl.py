@@ -228,23 +228,26 @@ class Crawler:
         return None
 
     async def _second_page_text(self, lease: Lease, worker_id: str, home: FetchResult) -> str:
-        """Text of one more page for a near-empty homepage (often a JS-only site).
+        """The homepage's text with one more page's text after it (for a near-empty homepage, often a JS-only site).
 
         The host is still held by this lease, so waiting out the politeness
-        delay keeps us at one request per host at a time. If the job has no
-        page left for it, the homepage text is judged alone: the homepage is
-        paid for, so its lease still finishes.
+        delay keeps us at one request per host at a time. When the second page
+        cannot be used (robots.txt disallows it, the job has no page left for
+        it, or it is not readable), the homepage text is returned alone: the
+        homepage is paid for, so its lease still finishes.
         """
         peers = peer_pages(home.html or "", home.final_url, limit=1)
         url = peers[0] if peers else urljoin(lease.url, "/about")
         if not await self.fetcher.allowed(url):
-            return ""
+            return home.text
         await asyncio.sleep(self.settings.host_delay)
         try:
             page = await self._fetch(lease, worker_id, url)
         except PageBudgetSpent:
             return home.text
-        return page.text if rule_verdict(page) is None else ""
+        if rule_verdict(page) is not None:
+            return home.text
+        return f"{home.text} {page.text}".strip()
 
     async def _judge_text(self, lease: Lease, source: Source, text: str) -> tuple[Verdict, int | None]:
         fingerprint = simhash(text) if len(text.split()) >= SIMHASH_MIN_WORDS else None

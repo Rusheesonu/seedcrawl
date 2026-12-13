@@ -56,8 +56,8 @@
               form, is unreadable. None of these costs a model call.</li>
             <li><strong>Readable text.</strong> Scripts, styles, navigation and footers are stripped. If what is
               left is shorter than <span data-fact="min_readable_chars"></span> characters, I read one more page:
-              a same-site page whose link looks like a list of partners or stockists, or else /about. Still too
-              short, and the domain is unreadable. A home page whose redirects fail (more than
+              a same-site page whose link looks like a list of partners or stockists, or else /about, and judge
+              the two texts together. Still too short, and the domain is unreadable. A home page whose redirects fail (more than
               <span data-fact="max_redirects"></span>, or one with no target) yields no text, so it is handled like a
               near-empty page.</li>
             <li><strong>Copies are caught.</strong> Text of at least <span data-fact="simhash_min_words"></span>
