@@ -13,13 +13,13 @@ first-in, first-out order instead of assuming it helps.
 
 ## Try it
 
-<!-- hosted:start (the two hosts below are filled in at deploy) -->
-The start page is at https://<pages-host>. It links to a finished example crawl and to the How
-it works page at https://<pages-host>/how. Crawls without an API key are open, within a small
-page, spend and time budget.
+<!-- hosted:start -->
+The start page is at https://rusheesonu.github.io/seedcrawl. It links to a finished example
+crawl and to the How it works page at https://rusheesonu.github.io/seedcrawl/how. Crawls
+without an API key are open, within a small page, spend and time budget.
 
 ```sh
-curl -s https://<api-host>/v1/discover \
+curl -s https://app-production-a708ba5e.up.railway.app/v1/discover \
   -H 'Content-Type: application/json' \
   -d '{"seeds": ["https://www.python.org/community/", "https://www.djangoproject.com/"],
        "looking_for": "open-source Python web frameworks and libraries with their own project websites",
