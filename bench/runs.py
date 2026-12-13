@@ -18,6 +18,8 @@ REPO_DIR = BENCH_DIR.parent
 RESULTS_DIR = BENCH_DIR / "results"
 VERTICALS_DIR = BENCH_DIR / "verticals"
 PRECISION_DIR = BENCH_DIR / "precision"
+# Runs of the held-out tuning vertical live here, never in the report.
+TUNING_DIR_NAME = "tuning"
 
 MODES = ("priority", "fifo", "chaos")
 
@@ -72,7 +74,7 @@ def latest_runs(results_dir: Path) -> dict[tuple[str, str], Path]:
     latest: dict[tuple[str, str], Path] = {}
     if not results_dir.is_dir():
         return latest
-    for day in sorted(p for p in results_dir.iterdir() if p.is_dir()):
+    for day in sorted(p for p in results_dir.iterdir() if p.is_dir() and p.name != TUNING_DIR_NAME):
         # Unfinished runs are written to a hidden folder and renamed when complete.
         finished = (p for p in day.iterdir() if not p.name.startswith(".") and (p / "job.json").is_file())
         for run_dir in sorted(finished):

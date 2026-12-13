@@ -111,6 +111,7 @@ def expand_priority(peer_score: float, queued: int) -> float:
 
     Each further page of a known site is less likely to lead anywhere new, so
     the score is divided by the page's position among its domain's URLs (the
-    home page is the first).
+    home page is the first). A score the hops term pushed below zero counts
+    as zero, so dividing never raises it.
     """
-    return peer_score / (1 + queued)
+    return max(peer_score, 0.0) / (1 + queued)

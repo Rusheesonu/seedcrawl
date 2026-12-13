@@ -4,6 +4,7 @@ import pytest
 
 from bench.metrics import precision
 from bench.report import write_report
+from bench.runs import latest_runs
 from tests.bench_helpers import domain, job_row, write_run
 
 START = "2026-12-14T10:00:00+00:00"
@@ -278,3 +279,41 @@ def test_a_chaos_run_at_other_settings_does_not_flag_the_comparison(tmp_path):
 
     assert json.loads((tmp_path / "out" / "results.json").read_text())["settings_differ"] == {}
     assert "Warning" not in (tmp_path / "out" / "RESULTS.md").read_text()
+
+
+TUNING_NOTE = (
+    "The rule for extra pages of known domains was tuned on a separate vertical (tuning_scisoftware), "
+    "never on the verticals reported here; its runs and log are in bench/results/tuning/."
+)
+
+
+def test_tuning_log_adds_the_extra_pages_note(tmp_path):
+    results = tmp_path / "results"
+    write_run(results, "2026-12-14", "devtools-fifo", job=job_row(1, "0", START, START, "done"), domains=[])
+    (results / "tuning").mkdir()
+    (results / "tuning" / "README.md").write_text("# Tuning log\n")
+
+    write_report(results, tmp_path / "verticals", tmp_path / "precision", tmp_path / "out")
+
+    assert TUNING_NOTE in (tmp_path / "out" / "RESULTS.md").read_text()
+    assert json.loads((tmp_path / "out" / "results.json").read_text())["tuning_note"] == TUNING_NOTE
+
+
+def test_no_tuning_log_no_extra_pages_note(tmp_path):
+    results = tmp_path / "results"
+    write_run(results, "2026-12-14", "devtools-fifo", job=job_row(1, "0", START, START, "done"), domains=[])
+
+    write_report(results, tmp_path / "verticals", tmp_path / "precision", tmp_path / "out")
+
+    assert "tuning_scisoftware" not in (tmp_path / "out" / "RESULTS.md").read_text()
+    assert json.loads((tmp_path / "out" / "results.json").read_text())["tuning_note"] is None
+
+
+def test_runs_under_the_tuning_folder_are_never_reported(tmp_path):
+    results = tmp_path / "results"
+    reported = write_run(results, "2026-12-14", "coffee-fifo", job=job_row(1, "0", START, START, "done"), domains=[])
+    # At the scanned depth a tuning run would look like a dated run.
+    write_run(results, "tuning", "coffee-fifo", job=job_row(2, "0", START, START, "done"), domains=[])
+    write_run(results, "tuning", "tuning_scisoftware-priority", job=job_row(3, "0", START, START, "done"), domains=[])
+
+    assert latest_runs(results) == {("coffee", "fifo"): reported}

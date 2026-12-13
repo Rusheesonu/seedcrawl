@@ -154,6 +154,10 @@ def test_expand_priority_divides_by_the_page_position_in_its_domain():
     assert [expand_priority(0.6, queued) for queued in (1, 2, 3)] == pytest.approx([0.3, 0.2, 0.15])
 
 
+def test_expand_priority_never_goes_negative():
+    assert expand_priority(-0.1, 1) == 0.0
+
+
 def _peer_job(conn, mode):
     make_job(conn, mode=mode)
     frontier.claim_domain(conn, "j1", "a.com", 1, None, None, 0.5)
@@ -195,3 +199,15 @@ def test_fifo_extra_pages_still_store_zero(conn):
     _enqueue_peers(conn, lease, Source("x", [], "relevant", 0.8, False, 1), peers)
 
     assert _expand_priorities(conn) == [0, 0, 0]
+
+
+def test_a_peer_already_queued_does_not_count_as_a_new_page(conn):
+    lease, peers = _peer_job(conn, "priority")
+    frontier.enqueue(conn, "j1", peers[0], "a.com", "expand", 0.0)
+    source = Source("x", [], "relevant", 0.8, False, 1)
+
+    _enqueue_peers(conn, lease, source, [peers[0], peers[1]])
+
+    base = priority(0.0, 0.8, 0, 1)
+    # a.com holds the home and peers[0]; the duplicate adds nothing, so peers[1] is third.
+    assert _expand_priorities(conn) == pytest.approx([0.0, base / 3])

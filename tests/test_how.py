@@ -181,3 +181,12 @@ def test_watch_page_links_to_how_it_works():
 
 async def test_about_page_links_to_how_it_works(client):
     assert 'href="/how"' in (await client.get("/about")).text
+
+
+def test_how_shows_the_tuning_note_from_results_json():
+    html = (STATIC / "how.html").read_text()
+    frontier = html.split('id="frontier-title"', 1)[1].split("</section>", 1)[0]
+    assert 'id="tuning-note"' in frontier
+    source = (STATIC / "how.js").read_text()
+    assert source.count("data.tuning_note") >= 1
+    assert '$("tuning-note")' in source

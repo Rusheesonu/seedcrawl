@@ -50,9 +50,9 @@ CURVE_EVERY_PAGES = 50
 SIMHASH_MIN_WORDS = 100
 RESULT_WRITE_ATTEMPTS = 3
 DNS_TIMEOUT_SECONDS = 10.0
-# An extra page of a known domain gets no anchor credit: in tuning, such pages
-# mostly linked to domains already found, and list sites' extra pages found no
-# new relevant domain at all.
+# An extra page of a known domain gets no anchor credit: on tuning_scisoftware,
+# such pages mostly linked to domains already found, and list sites' extra
+# pages found no new relevant domain at all (bench/results/tuning/README.md).
 PEER_PAGE_MATCH = 0.0
 _UINT64 = (1 << 64) - 1
 
