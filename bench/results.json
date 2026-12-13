@@ -1,0 +1,808 @@
+{
+  "runs": [
+    {
+      "vertical": "coffee",
+      "tuning_set": false,
+      "mode": "priority",
+      "date": "2026-12-13",
+      "job_id": "Q8ou7v1LxMhTG9Fo4A4W9Q",
+      "pages": 558,
+      "relevant": 81,
+      "relevant_hop_1": 36,
+      "relevant_hop_2_plus": 45,
+      "relevant_per_1000_pages": 145.16129032258067,
+      "precision": null,
+      "precision_status": "not checked yet",
+      "recall": {
+        "found": 15,
+        "known": 30
+      },
+      "recall_beyond_seed_pages": {
+        "found": 3,
+        "known": 17
+      },
+      "usd": "0.101834",
+      "usd_per_relevant": "0.001257209876543209876543209877",
+      "pages_per_relevant": 6.888888888888889,
+      "repeat_requests": 0,
+      "wall_seconds": 109.486765,
+      "stop_reason": "frontier_empty",
+      "settled": true
+    },
+    {
+      "vertical": "coffee",
+      "tuning_set": false,
+      "mode": "fifo",
+      "date": "2026-12-13",
+      "job_id": "4ZIlemg97_EaRxJ70rLhxw",
+      "pages": 560,
+      "relevant": 82,
+      "relevant_hop_1": 37,
+      "relevant_hop_2_plus": 45,
+      "relevant_per_1000_pages": 146.42857142857144,
+      "precision": null,
+      "precision_status": "not sampled",
+      "recall": {
+        "found": 16,
+        "known": 30
+      },
+      "recall_beyond_seed_pages": {
+        "found": 3,
+        "known": 17
+      },
+      "usd": "0.103478",
+      "usd_per_relevant": "0.001261926829268292682926829268",
+      "pages_per_relevant": 6.829268292682927,
+      "repeat_requests": 0,
+      "wall_seconds": 91.437125,
+      "stop_reason": "frontier_empty",
+      "settled": true
+    },
+    {
+      "vertical": "coffee",
+      "tuning_set": false,
+      "mode": "chaos",
+      "date": "2026-12-13",
+      "job_id": "Kb_0z50RkGtlqfD1fEjfsQ",
+      "pages": 575,
+      "relevant": 80,
+      "relevant_hop_1": 35,
+      "relevant_hop_2_plus": 45,
+      "relevant_per_1000_pages": 139.1304347826087,
+      "precision": null,
+      "precision_status": "not sampled",
+      "recall": {
+        "found": 15,
+        "known": 30
+      },
+      "recall_beyond_seed_pages": {
+        "found": 3,
+        "known": 17
+      },
+      "usd": "0.101252",
+      "usd_per_relevant": "0.00126565",
+      "pages_per_relevant": 7.1875,
+      "repeat_requests": 19,
+      "wall_seconds": 343.974624,
+      "stop_reason": "frontier_empty",
+      "settled": true
+    },
+    {
+      "vertical": "devtools",
+      "tuning_set": false,
+      "mode": "priority",
+      "date": "2026-12-13",
+      "job_id": "uZbLD6LZVZ6hjWBK4ZnAvA",
+      "pages": 2000,
+      "relevant": 618,
+      "relevant_hop_1": 366,
+      "relevant_hop_2_plus": 252,
+      "relevant_per_1000_pages": 309.0,
+      "precision": null,
+      "precision_status": "not checked yet",
+      "recall": {
+        "found": 24,
+        "known": 30
+      },
+      "recall_beyond_seed_pages": {
+        "found": 0,
+        "known": 4
+      },
+      "usd": "0.390893",
+      "usd_per_relevant": "0.0006325129449838187702265372168",
+      "pages_per_relevant": 3.236245954692557,
+      "repeat_requests": 0,
+      "wall_seconds": 327.822382,
+      "stop_reason": "budget_pages",
+      "settled": true
+    },
+    {
+      "vertical": "devtools",
+      "tuning_set": false,
+      "mode": "fifo",
+      "date": "2026-12-13",
+      "job_id": "Jsz5B0uiN5hPg0PX7MFP5g",
+      "pages": 2000,
+      "relevant": 520,
+      "relevant_hop_1": 367,
+      "relevant_hop_2_plus": 153,
+      "relevant_per_1000_pages": 260.0,
+      "precision": null,
+      "precision_status": "not sampled",
+      "recall": {
+        "found": 24,
+        "known": 30
+      },
+      "recall_beyond_seed_pages": {
+        "found": 0,
+        "known": 4
+      },
+      "usd": "0.291002",
+      "usd_per_relevant": "0.0005596192307692307692307692308",
+      "pages_per_relevant": 3.8461538461538463,
+      "repeat_requests": 0,
+      "wall_seconds": 240.046103,
+      "stop_reason": "budget_pages",
+      "settled": true
+    },
+    {
+      "vertical": "venues_austin",
+      "tuning_set": false,
+      "mode": "priority",
+      "date": "2026-12-13",
+      "job_id": "J2X0bGSrWwIaiPAvDJtg1A",
+      "pages": 337,
+      "relevant": 20,
+      "relevant_hop_1": 20,
+      "relevant_hop_2_plus": 0,
+      "relevant_per_1000_pages": 59.347181008902076,
+      "precision": null,
+      "precision_status": "not checked yet",
+      "recall": {
+        "found": 11,
+        "known": 30
+      },
+      "recall_beyond_seed_pages": {
+        "found": 0,
+        "known": 15
+      },
+      "usd": "0.051581",
+      "usd_per_relevant": "0.00257905",
+      "pages_per_relevant": 16.85,
+      "repeat_requests": 0,
+      "wall_seconds": 117.660793,
+      "stop_reason": "frontier_empty",
+      "settled": true
+    },
+    {
+      "vertical": "venues_austin",
+      "tuning_set": false,
+      "mode": "fifo",
+      "date": "2026-12-13",
+      "job_id": "epjODZYibgNLQC46g7MjVw",
+      "pages": 324,
+      "relevant": 20,
+      "relevant_hop_1": 20,
+      "relevant_hop_2_plus": 0,
+      "relevant_per_1000_pages": 61.72839506172839,
+      "precision": null,
+      "precision_status": "not sampled",
+      "recall": {
+        "found": 11,
+        "known": 30
+      },
+      "recall_beyond_seed_pages": {
+        "found": 0,
+        "known": 15
+      },
+      "usd": "0.051411",
+      "usd_per_relevant": "0.00257055",
+      "pages_per_relevant": 16.2,
+      "repeat_requests": 0,
+      "wall_seconds": 85.587239,
+      "stop_reason": "frontier_empty",
+      "settled": true
+    }
+  ],
+  "chaos": [
+    {
+      "vertical": "coffee",
+      "date": "2026-12-13",
+      "kills": 17,
+      "lost_urls": 0,
+      "lost_by_state": {},
+      "judged_errors": 0,
+      "failed_after_repeated_kills": 0,
+      "cancelled_after_stop": 0,
+      "duplicate_committed_fetches": 0,
+      "duplicate_verdicts": 0,
+      "repeat_requests": 19
+    }
+  ],
+  "curves": {
+    "coffee": {
+      "priority": [
+        [
+          0,
+          0
+        ],
+        [
+          50,
+          3
+        ],
+        [
+          100,
+          9
+        ],
+        [
+          150,
+          14
+        ],
+        [
+          200,
+          20
+        ],
+        [
+          250,
+          20
+        ],
+        [
+          300,
+          32
+        ],
+        [
+          350,
+          36
+        ],
+        [
+          400,
+          37
+        ],
+        [
+          450,
+          38
+        ],
+        [
+          500,
+          46
+        ],
+        [
+          550,
+          76
+        ],
+        [
+          558,
+          81
+        ]
+      ],
+      "fifo": [
+        [
+          0,
+          0
+        ],
+        [
+          50,
+          2
+        ],
+        [
+          100,
+          7
+        ],
+        [
+          150,
+          12
+        ],
+        [
+          200,
+          12
+        ],
+        [
+          250,
+          28
+        ],
+        [
+          300,
+          35
+        ],
+        [
+          350,
+          37
+        ],
+        [
+          400,
+          37
+        ],
+        [
+          450,
+          39
+        ],
+        [
+          500,
+          43
+        ],
+        [
+          550,
+          74
+        ],
+        [
+          560,
+          82
+        ]
+      ],
+      "chaos": [
+        [
+          0,
+          0
+        ],
+        [
+          50,
+          1
+        ],
+        [
+          100,
+          12
+        ],
+        [
+          150,
+          16
+        ],
+        [
+          200,
+          20
+        ],
+        [
+          250,
+          20
+        ],
+        [
+          300,
+          27
+        ],
+        [
+          350,
+          35
+        ],
+        [
+          400,
+          36
+        ],
+        [
+          450,
+          36
+        ],
+        [
+          500,
+          36
+        ],
+        [
+          550,
+          54
+        ],
+        [
+          575,
+          80
+        ]
+      ]
+    },
+    "devtools": {
+      "priority": [
+        [
+          0,
+          0
+        ],
+        [
+          50,
+          21
+        ],
+        [
+          100,
+          61
+        ],
+        [
+          150,
+          96
+        ],
+        [
+          200,
+          120
+        ],
+        [
+          250,
+          156
+        ],
+        [
+          300,
+          188
+        ],
+        [
+          350,
+          223
+        ],
+        [
+          400,
+          257
+        ],
+        [
+          450,
+          284
+        ],
+        [
+          500,
+          305
+        ],
+        [
+          550,
+          329
+        ],
+        [
+          600,
+          357
+        ],
+        [
+          650,
+          372
+        ],
+        [
+          700,
+          376
+        ],
+        [
+          750,
+          392
+        ],
+        [
+          800,
+          404
+        ],
+        [
+          850,
+          410
+        ],
+        [
+          900,
+          418
+        ],
+        [
+          950,
+          425
+        ],
+        [
+          1000,
+          432
+        ],
+        [
+          1050,
+          443
+        ],
+        [
+          1100,
+          456
+        ],
+        [
+          1150,
+          472
+        ],
+        [
+          1200,
+          483
+        ],
+        [
+          1250,
+          498
+        ],
+        [
+          1300,
+          503
+        ],
+        [
+          1350,
+          506
+        ],
+        [
+          1400,
+          517
+        ],
+        [
+          1450,
+          524
+        ],
+        [
+          1500,
+          535
+        ],
+        [
+          1550,
+          540
+        ],
+        [
+          1600,
+          546
+        ],
+        [
+          1650,
+          550
+        ],
+        [
+          1700,
+          570
+        ],
+        [
+          1750,
+          577
+        ],
+        [
+          1800,
+          579
+        ],
+        [
+          1850,
+          592
+        ],
+        [
+          1900,
+          599
+        ],
+        [
+          1950,
+          608
+        ],
+        [
+          2000,
+          618
+        ]
+      ],
+      "fifo": [
+        [
+          0,
+          0
+        ],
+        [
+          50,
+          21
+        ],
+        [
+          100,
+          43
+        ],
+        [
+          150,
+          74
+        ],
+        [
+          200,
+          105
+        ],
+        [
+          250,
+          120
+        ],
+        [
+          300,
+          149
+        ],
+        [
+          350,
+          190
+        ],
+        [
+          400,
+          224
+        ],
+        [
+          450,
+          264
+        ],
+        [
+          500,
+          297
+        ],
+        [
+          550,
+          336
+        ],
+        [
+          600,
+          360
+        ],
+        [
+          650,
+          368
+        ],
+        [
+          700,
+          373
+        ],
+        [
+          750,
+          377
+        ],
+        [
+          800,
+          383
+        ],
+        [
+          850,
+          388
+        ],
+        [
+          900,
+          395
+        ],
+        [
+          950,
+          407
+        ],
+        [
+          1000,
+          410
+        ],
+        [
+          1050,
+          416
+        ],
+        [
+          1100,
+          426
+        ],
+        [
+          1150,
+          430
+        ],
+        [
+          1200,
+          436
+        ],
+        [
+          1250,
+          442
+        ],
+        [
+          1300,
+          448
+        ],
+        [
+          1350,
+          451
+        ],
+        [
+          1400,
+          455
+        ],
+        [
+          1450,
+          459
+        ],
+        [
+          1500,
+          468
+        ],
+        [
+          1550,
+          479
+        ],
+        [
+          1600,
+          482
+        ],
+        [
+          1650,
+          488
+        ],
+        [
+          1700,
+          492
+        ],
+        [
+          1750,
+          497
+        ],
+        [
+          1800,
+          500
+        ],
+        [
+          1850,
+          503
+        ],
+        [
+          1900,
+          511
+        ],
+        [
+          1950,
+          514
+        ],
+        [
+          2000,
+          518
+        ]
+      ]
+    },
+    "venues_austin": {
+      "priority": [
+        [
+          0,
+          0
+        ],
+        [
+          50,
+          6
+        ],
+        [
+          100,
+          11
+        ],
+        [
+          150,
+          19
+        ],
+        [
+          200,
+          20
+        ],
+        [
+          250,
+          20
+        ],
+        [
+          300,
+          20
+        ],
+        [
+          337,
+          20
+        ]
+      ],
+      "fifo": [
+        [
+          0,
+          0
+        ],
+        [
+          50,
+          1
+        ],
+        [
+          100,
+          5
+        ],
+        [
+          150,
+          20
+        ],
+        [
+          200,
+          20
+        ],
+        [
+          250,
+          20
+        ],
+        [
+          300,
+          20
+        ],
+        [
+          324,
+          20
+        ]
+      ]
+    }
+  },
+  "settings_differ": {},
+  "tuning_note": "I tuned the rule for extra pages of known domains on a separate vertical (tuning_scisoftware), never on the verticals reported here; its runs and log are in bench/results/tuning/.",
+  "targets": {
+    "coffee": {
+      "known": 30,
+      "linked_from_seed_pages": 13
+    },
+    "devtools": {
+      "known": 30,
+      "linked_from_seed_pages": 26
+    },
+    "venues_austin": {
+      "known": 30,
+      "linked_from_seed_pages": 15
+    }
+  }
+}

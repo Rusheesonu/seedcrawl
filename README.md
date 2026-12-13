@@ -71,11 +71,39 @@ I tuned the rule for extra pages of known domains on a separate vertical (tuning
 
 ### Discovery
 
-No runs yet.
+| Vertical | Mode | Run | Pages | Relevant found | At hop 1 | At hop 2+ | Relevant per 1,000 pages | Precision | Recall, all known | Recall, known not on a seed page | $ per relevant | Pages per relevant | Repeat HTTP requests | Wall time | Stopped by |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| coffee | priority | 2026-12-13 | 558 | 81 | 36 | 45 | 145.2 | not checked yet | 15/30 (50%) | 3/17 (18%) | $0.0013 | 6.9 | 0 | 1m 49s | frontier_empty |
+| coffee | fifo | 2026-12-13 | 560 | 82 | 37 | 45 | 146.4 | not sampled | 16/30 (53%) | 3/17 (18%) | $0.0013 | 6.8 | 0 | 1m 31s | frontier_empty |
+| coffee | chaos | 2026-12-13 | 575 | 80 | 35 | 45 | 139.1 | not sampled | 15/30 (50%) | 3/17 (18%) | $0.0013 | 7.2 | 19 | 5m 44s | frontier_empty |
+| devtools | priority | 2026-12-13 | 2,000 | 618 | 366 | 252 | 309.0 | not checked yet | 24/30 (80%) | 0/4 (0%) | $0.0006 | 3.2 | 0 | 5m 28s | budget_pages |
+| devtools | fifo | 2026-12-13 | 2,000 | 520 | 367 | 153 | 260.0 | not sampled | 24/30 (80%) | 0/4 (0%) | $0.0006 | 3.8 | 0 | 4m 00s | budget_pages |
+| venues_austin | priority | 2026-12-13 | 337 | 20 | 20 | 0 | 59.3 | not checked yet | 11/30 (37%) | 0/15 (0%) | $0.0026 | 16.9 | 0 | 1m 58s | frontier_empty |
+| venues_austin | fifo | 2026-12-13 | 324 | 20 | 20 | 0 | 61.7 | not sampled | 11/30 (37%) | 0/15 (0%) | $0.0026 | 16.2 | 0 | 1m 26s | frontier_empty |
+
+- coffee: 13 of 30 known domains (seed domains left out, as in recall) are linked from a seed page.
+- devtools: 26 of 30 known domains (seed domains left out, as in recall) are linked from a seed page.
+- venues_austin: 15 of 30 known domains (seed domains left out, as in recall) are linked from a seed page.
+
+- coffee: both orders ran out of links to follow before the page budget, so both end near the same total (priority 81 relevant in 558 pages, fifo 82 in 560). Only how early they are found differs: by page 279, priority had 20 and fifo 28.
+- venues_austin: both orders ran out of links to follow before the page budget, so both end near the same total (priority 20 relevant in 337 pages, fifo 20 in 324). Only how early they are found differs: by page 162, priority had 19 and fifo 20.
+
+![Relevant domains found against pages fetched](bench/curves.png)
 
 ### Chaos
 
-No chaos run yet.
+| Vertical | Worker kills | Lost URLs | Judged errors | Failed after repeated kills | Cancelled after the stop | Duplicate committed fetches | Duplicate verdicts | Repeat HTTP requests |
+|---|---|---|---|---|---|---|---|---|
+| coffee | 17 | 0 | 0 | 0 | 0 | 0 | 0 | 19 |
+
+Chaos columns: every frontier row that was leased at least once and did not end `done` is in
+  exactly one column. Cancelled after the stop: the job had already stopped. Failed after
+  repeated kills: reaped until the attempt limit. Judged errors: a homepage that kept failing,
+  whose domain got an error verdict. Lost URLs: all the others, including rows left queued in
+  a stopped job. Duplicate committed fetches are URLs whose fetch was committed by more than
+  one lease; duplicate verdicts are domains with more than one verdict event. Leases cannot
+  rule out repeat requests after a worker is killed or stalls, so I count them rather than
+  claim zero.
 <!-- results:end -->
 
 ## Design notes
