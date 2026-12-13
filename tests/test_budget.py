@@ -15,6 +15,11 @@ def make_job(conn, job_id="j1", pages=10, usd="1", minutes=5, status="running", 
     )
 
 
+def fetch_pages(conn, pages, job_id="j1"):
+    """Count pages as fetched, as page reservations would."""
+    conn.execute("UPDATE jobs SET pages_fetched = pages_fetched + %s WHERE id = %s", (pages, job_id))
+
+
 def job_row(conn, job_id="j1"):
     return conn.execute(
         "SELECT status, stop_reason, pages_fetched, usd_spent, finished_at FROM jobs WHERE id = %s",
@@ -30,15 +35,16 @@ def today_spend(conn):
 
 def test_check_is_none_under_all_limits(conn):
     make_job(conn)
-    budget.charge(conn, "j1", pages=3, usd=D("0.5"))
+    fetch_pages(conn, 3)
+    budget.charge(conn, "j1", usd=D("0.5"))
     assert budget.check(conn, "j1", daily_cap=D("10")) is None
 
 
 def test_pages_budget_reached(conn):
     make_job(conn, pages=10)
-    budget.charge(conn, "j1", pages=9)
+    fetch_pages(conn, 9)
     assert budget.check(conn, "j1", daily_cap=D("10")) is None
-    budget.charge(conn, "j1", pages=1)
+    fetch_pages(conn, 1)
     assert budget.check(conn, "j1", daily_cap=D("10")) == "budget_pages"
 
 
@@ -77,7 +83,8 @@ def test_daily_cap_defaults_to_settings(conn, monkeypatch):
 
 def test_daily_cap_wins_over_job_budgets(conn):
     make_job(conn, pages=1, usd="0.01")
-    budget.charge(conn, "j1", pages=1, usd=D("0.02"))
+    fetch_pages(conn, 1)
+    budget.charge(conn, "j1", usd=D("0.02"))
     assert budget.check(conn, "j1", daily_cap=D("0.01")) == "daily_cap"
     assert budget.check(conn, "j1", daily_cap=D("10")) == "budget_usd"
 
@@ -85,16 +92,10 @@ def test_daily_cap_wins_over_job_budgets(conn):
 def test_charge_accumulates_exactly(conn):
     make_job(conn)
     for _ in range(3):
-        budget.charge(conn, "j1", pages=1, usd=D("0.000123"))
+        budget.charge(conn, "j1", usd=D("0.000123"))
     _, _, pages, usd, _ = job_row(conn)
-    assert (pages, usd) == (3, D("0.000369"))
+    assert (pages, usd) == (0, D("0.000369"))
     assert today_spend(conn) == D("0.000369")
-
-
-def test_charge_accepts_zero_defaults(conn):
-    make_job(conn)
-    budget.charge(conn, "j1")
-    assert job_row(conn)[2:4] == (0, D("0"))
 
 
 def test_stop_job_stops_leasing_and_cancels_queued(conn):
@@ -124,7 +125,8 @@ def test_stop_job_leaves_leased_rows_and_other_jobs(conn):
 
 def test_stop_job_records_status_and_one_event(conn):
     make_job(conn)
-    budget.charge(conn, "j1", pages=4, usd=D("0.25"))
+    fetch_pages(conn, 4)
+    budget.charge(conn, "j1", usd=D("0.25"))
     assert budget.stop_job(conn, "j1", "stopped", "budget_usd") is True
     status, reason, _, _, finished_at = job_row(conn)
     assert (status, reason) == ("stopped", "budget_usd")
@@ -158,10 +160,13 @@ def test_budget_hit_with_leases_in_flight(conn):
     assert all(held)
 
     charges = [D("0.11"), D("0.12"), D("0.13")]
-    budget.charge(conn, "j1", pages=1, usd=charges[0])
-    budget.charge(conn, "j1", pages=1, usd=charges[1])
+    fetch_pages(conn, 1)
+    budget.charge(conn, "j1", usd=charges[0])
+    fetch_pages(conn, 1)
+    budget.charge(conn, "j1", usd=charges[1])
     assert budget.check(conn, "j1", daily_cap=D("10")) is None
-    budget.charge(conn, "j1", pages=1, usd=charges[2])
+    fetch_pages(conn, 1)
+    budget.charge(conn, "j1", usd=charges[2])
     reason = budget.check(conn, "j1", daily_cap=D("10"))
     assert reason == "budget_usd"
     budget.stop_job(conn, "j1", "stopped", reason)

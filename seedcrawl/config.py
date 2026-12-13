@@ -39,7 +39,6 @@ class Settings(BaseSettings):
     database_url: str = "postgresql:///seedcrawl"
     test_database_url: str = "postgresql:///seedcrawl_test"
     anthropic_api_key: SecretStr | None = None
-    brave_api_key: SecretStr | None = None
     daily_usd_cap: Decimal = Decimal("10.00")
     public_base_url: str = "http://localhost:8000"
     # Where the watch page lives; empty means the API's own public URL.

@@ -14,7 +14,6 @@ CREATE TABLE IF NOT EXISTS jobs (
     terms           jsonb,
     seeds           jsonb NOT NULL,
     mode            text NOT NULL CHECK (mode IN ('priority', 'fifo')),
-    expand_search   bool,
     budget_pages    int NOT NULL,
     budget_usd      numeric(10, 4) NOT NULL,
     budget_minutes  int NOT NULL,

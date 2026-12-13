@@ -26,13 +26,11 @@ from seedcrawl.db import emit_event
 _TODAY = "(now() AT TIME ZONE 'utc')::date"
 
 
-def charge(
-    conn: psycopg.Connection, job_id: str, pages: int = 0, usd: Decimal = Decimal("0")
-) -> None:
-    """Add spend (and pages) to the job, and spend to today's global spend.
+def charge(conn: psycopg.Connection, job_id: str, usd: Decimal) -> None:
+    """Add spend to the job and to today's global spend.
 
-    Workers never charge pages here; they reserve each page with
-    `reserve_page`, which respects the page budget.
+    Pages are never charged here: each is reserved with `reserve_page`, which
+    respects the page budget.
 
     Both increments are atomic in SQL. Like `frontier.commit`, this does not
     commit: the caller runs it in its own transaction, so the job total and
@@ -41,12 +39,9 @@ def charge(
     """
     conn.execute(
         """
-        UPDATE jobs
-        SET pages_fetched = COALESCE(pages_fetched, 0) + %s,
-            usd_spent = COALESCE(usd_spent, 0) + %s
-        WHERE id = %s
+        UPDATE jobs SET usd_spent = COALESCE(usd_spent, 0) + %s WHERE id = %s
         """,
-        (pages, usd, job_id),
+        (usd, job_id),
     )
     conn.execute(
         f"""

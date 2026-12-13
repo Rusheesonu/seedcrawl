@@ -82,7 +82,6 @@ def create_job(
     looking_for: str,
     budget: Budget,
     mode: str = "priority",
-    expand_search: bool = False,
     client_ip: str | None = None,
     open_limits: OpenLimits | None = None,
 ) -> str:
@@ -103,11 +102,11 @@ def create_job(
             _check_open_jobs(conn, client_ip, open_limits)
         conn.execute(
             """
-            INSERT INTO jobs (id, api_key_id, looking_for, seeds, mode, expand_search,
+            INSERT INTO jobs (id, api_key_id, looking_for, seeds, mode,
                               budget_pages, budget_usd, budget_minutes, status, client_ip)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued', %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'queued', %s)
             """,
-            (job_id, api_key_id, looking_for.strip(), Jsonb(seed_urls), mode, expand_search,
+            (job_id, api_key_id, looking_for.strip(), Jsonb(seed_urls), mode,
              budget.pages, budget.usd, budget.minutes, client_ip if api_key_id is None else None),
         )
         for url in seed_urls:
