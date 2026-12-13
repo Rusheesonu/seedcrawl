@@ -1,5 +1,7 @@
+import ipaddress
 from decimal import Decimal
-from urllib.parse import urlparse
+from importlib.metadata import version
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -77,5 +79,27 @@ class Settings(BaseSettings):
 
     @property
     def user_agent(self) -> str:
-        host = urlparse(self.public_base_url).hostname
-        return f"seedcrawl/0.1 (+https://{host}/about)"
+        """The crawler's user agent, linking a page that says how to block it.
+
+        That is the API's /about page when the API has a public address, or
+        else the README. With neither, it is the bare product token: a link
+        to localhost would tell a site owner nothing.
+        """
+        token = f"seedcrawl/{version('seedcrawl')}"
+        base = self.public_base_url.rstrip("/")
+        if _is_public_url(base):
+            return f"{token} (+{base}/about)"
+        if self.readme_url:
+            return f"{token} (+{self.readme_url})"
+        return token
+
+
+def _is_public_url(url: str) -> bool:
+    """Whether url names a host the public internet can reach: a global IP or a dotted public name."""
+    host = urlsplit(url).hostname
+    if not host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return "." in host and not host.endswith((".localhost", ".local", ".internal"))

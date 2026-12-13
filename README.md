@@ -130,7 +130,9 @@ Chaos columns: every frontier row that was leased at least once and did not end 
   worker, so each site has at most one request in flight, and the next request to it waits out a
   fixed delay. robots.txt is checked before every page and cached per origin; if it answers with
   a server error or cannot be reached, I treat the site as closed. Each crawl caps the URLs it
-  queues per domain. The user agent names seedcrawl and links to a page that says how to block it.
+  queues per domain. The user agent names seedcrawl and links to the API's /about page, which
+  says how to block it and where to report a problem; without a public address it links to
+  `README_URL`, or to nothing.
 - **SSRF guard.** Every request, each redirect hop included, resolves its host once and is
   refused if any address is not a global one (private, loopback, link-local, multicast, reserved,
   or IPv4 inside IPv6). The connection goes to the vetted address with the original name kept

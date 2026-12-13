@@ -8,6 +8,7 @@ starts queued jobs.
 """
 
 import asyncio
+import html
 import ipaddress
 import json
 import re
@@ -80,10 +81,21 @@ Disallow: /</pre>
 <p>For crawls started without a key I keep the requester's IP address only while the crawl runs, to allow one
 crawl per address.</p>
 <p>How it decides what to fetch and how it judges a site: <a href="/how">How it works</a>.</p>
-<p>Contact: see the project README</p>
+<p>{contact}</p>
 </body>
 </html>
 """
+NO_CONTACT = "No contact address is set for this copy of seedcrawl. Blocking it in robots.txt, as above, always works."
+
+
+def about_html(readme_url: str) -> str:
+    """The about page, sending problem reports to the README when one is configured."""
+    if readme_url.startswith(("https://", "http://")):
+        link = html.escape(readme_url, quote=True)
+        contact = f'To report a problem with this crawler, see the <a href="{link}">project README</a>.'
+    else:
+        contact = NO_CONTACT
+    return ABOUT_HTML.replace("{contact}", contact)
 
 
 class BudgetIn(BaseModel):
@@ -203,9 +215,11 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
             return JSONResponse({"ok": False}, status_code=503)
         return {"ok": True}
 
+    about_page = about_html(settings.readme_url)
+
     @app.get("/about", response_class=HTMLResponse)
     def about() -> HTMLResponse:
-        return HTMLResponse(ABOUT_HTML, headers={"Content-Security-Policy": ABOUT_CSP})
+        return HTMLResponse(about_page, headers={"Content-Security-Policy": ABOUT_CSP})
 
     def discover_key_id(conn: Conn, authorization: Annotated[str | None, Header()] = None) -> int | None:
         """The caller's key; None for a keyless request when open access is on."""
