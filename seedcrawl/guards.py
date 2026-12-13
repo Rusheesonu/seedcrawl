@@ -1,6 +1,8 @@
 """Request-level protections and error formatting for the API: stream limits, body cap, error shape."""
 
+import threading
 from collections import Counter
+from collections.abc import Callable
 
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
@@ -16,23 +18,39 @@ ERROR_CODES = {
 }
 
 class StreamLimiter:
-    """Counts open event streams so they cannot starve the connection pool."""
+    """Counts open event streams so they cannot starve the connection pool.
+
+    A stream's slot is freed by whichever comes first of the stream's own
+    cleanup (on the event loop) and the response's background task (which
+    Starlette runs in a worker thread), so the counts are guarded by a lock
+    and each slot's release takes effect once.
+    """
 
     def __init__(self, total_limit: int, per_job_limit: int):
         self.total_limit = total_limit
         self.per_job_limit = per_job_limit
         self.per_job: Counter[str] = Counter()
+        self._lock = threading.Lock()
 
-    def acquire(self, job_id: str) -> bool:
-        if sum(self.per_job.values()) >= self.total_limit or self.per_job[job_id] >= self.per_job_limit:
-            return False
-        self.per_job[job_id] += 1
-        return True
+    def acquire(self, job_id: str) -> Callable[[], None] | None:
+        """Take a slot for a stream of job_id: a function that frees it, or None at a limit."""
+        with self._lock:
+            if sum(self.per_job.values()) >= self.total_limit or self.per_job[job_id] >= self.per_job_limit:
+                return None
+            self.per_job[job_id] += 1
+        released = False
 
-    def release(self, job_id: str) -> None:
-        self.per_job[job_id] -= 1
-        if self.per_job[job_id] <= 0:
-            del self.per_job[job_id]
+        def release() -> None:
+            nonlocal released
+            with self._lock:
+                if released:
+                    return
+                released = True
+                self.per_job[job_id] -= 1
+                if self.per_job[job_id] <= 0:
+                    del self.per_job[job_id]
+
+        return release
 
 
 def _error_body(code: str, message: str, **extra) -> dict:

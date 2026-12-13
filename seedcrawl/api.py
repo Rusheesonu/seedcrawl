@@ -320,9 +320,9 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         if not await asyncio.to_thread(_job_exists, pool, job_id):
             raise HTTPException(404, "unknown job")
         limiter: StreamLimiter = request.app.state.streams
-        if not limiter.acquire(job_id):
+        release = limiter.acquire(job_id)
+        if release is None:
             raise HTTPException(503, "Too many event streams are open. Retry shortly.")
-        release = _once(lambda: limiter.release(job_id))
         return StreamingResponse(
             # A browser reconnect sends Last-Event-ID; ?after= is for a fresh
             # EventSource resuming where an earlier one stopped.
@@ -370,18 +370,6 @@ def _parse_cursor(cursor: str | None) -> int:
     if cursor and re.fullmatch(r"[0-9]{1,19}", cursor):
         return min(int(cursor), BIGINT_MAX)
     return 0
-
-
-def _once(fn):
-    done = False
-
-    def run() -> None:
-        nonlocal done
-        if not done:
-            done = True
-            fn()
-
-    return run
 
 
 def _poll(pool, job_id: str, cursor: int) -> tuple[list[tuple[int, str, dict]], bool]:
