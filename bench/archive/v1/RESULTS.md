@@ -4,12 +4,12 @@
 
 | Vertical | Mode | Run | Pages | Relevant found | At hop 1 | At hop 2+ | Relevant per 1,000 pages | Precision | Recall, all known | Recall, known not on a seed page | $ per relevant | Pages per relevant | Repeat HTTP requests | Wall time | Stopped by |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| coffee | priority | 2026-12-12 | 545 | 80 | 35 | 45 | 146.8 | not checked yet | 15/30 (50%) | 3/17 (18%) | $0.0013 | 6.8 | 0 | 1m 19s | frontier_empty |
+| coffee | priority | 2026-12-12 | 545 | 80 | 35 | 45 | 146.8 | not sampled | 15/30 (50%) | 3/17 (18%) | $0.0013 | 6.8 | 0 | 1m 19s | frontier_empty |
 | coffee | fifo | 2026-12-12 | 559 | 82 | 36 | 46 | 146.7 | not sampled | 16/30 (53%) | 3/17 (18%) | $0.0013 | 6.8 | 0 | 1m 26s | frontier_empty |
 | coffee | chaos | 2026-12-12 | 583 | 82 | 36 | 46 | 140.7 | not sampled | 15/30 (50%) | 3/17 (18%) | $0.0012 | 7.1 | 26 | 6m 20s | frontier_empty |
-| devtools | priority | 2026-12-12 | 2,000 | 307 | 278 | 29 | 153.5 | not checked yet | 19/30 (63%) | 0/4 (0%) | $0.0005 | 6.5 | 0 | 2m 51s | budget_pages |
+| devtools | priority | 2026-12-12 | 2,000 | 307 | 278 | 29 | 153.5 | not sampled | 19/30 (63%) | 0/4 (0%) | $0.0005 | 6.5 | 0 | 2m 51s | budget_pages |
 | devtools | fifo | 2026-12-12 | 2,000 | 516 | 369 | 147 | 258.0 | not sampled | 24/30 (80%) | 0/4 (0%) | $0.0006 | 3.9 | 0 | 4m 16s | budget_pages |
-| venues_austin | priority | 2026-12-12 | 332 | 21 | 21 | 0 | 63.3 | not checked yet | 11/30 (37%) | 0/15 (0%) | $0.0024 | 15.8 | 0 | 1m 34s | frontier_empty |
+| venues_austin | priority | 2026-12-12 | 332 | 21 | 21 | 0 | 63.3 | not sampled | 11/30 (37%) | 0/15 (0%) | $0.0024 | 15.8 | 0 | 1m 34s | frontier_empty |
 | venues_austin | fifo | 2026-12-12 | 319 | 21 | 21 | 0 | 65.8 | not sampled | 11/30 (37%) | 0/15 (0%) | $0.0024 | 15.2 | 0 | 1m 28s | frontier_empty |
 
 - coffee: 13 of 30 known domains (seed domains left out, as in recall) are linked from a seed page.
@@ -53,8 +53,9 @@
   settled" was dumped before that.
 - I check precision by hand on the live site, on a random sample (seed 42) of
   relevant domains from the priority run, and report it as checked, with n. Sites I could not
-  read are left out. "not checked yet" means no answers are filled in, "not sampled" means I
-  draw no sample for that mode, and "sample from another run" means the sample belongs to an older run.
+  read are left out. "not checked yet" means a sample is drawn but no answers are filled in,
+  "not sampled" means I drew no sample for that run (I sample priority runs only), and
+  "sample from another run" means the sample belongs to an older run.
 - Recall is the share of a hand-made list of known relevant domains (`known:` in
   `bench/verticals/<vertical>.yaml`) that the crawl found and judged relevant. Known domains
   that are seed domains are left out. The second recall column also leaves out every known

@@ -12,7 +12,7 @@
       "relevant_hop_2_plus": 45,
       "relevant_per_1000_pages": 146.78899082568807,
       "precision": null,
-      "precision_status": "not checked yet",
+      "precision_status": "not sampled",
       "recall": {
         "found": 15,
         "known": 30
@@ -99,7 +99,7 @@
       "relevant_hop_2_plus": 29,
       "relevant_per_1000_pages": 153.5,
       "precision": null,
-      "precision_status": "not checked yet",
+      "precision_status": "not sampled",
       "recall": {
         "found": 19,
         "known": 30
@@ -157,7 +157,7 @@
       "relevant_hop_2_plus": 0,
       "relevant_per_1000_pages": 63.253012048192765,
       "precision": null,
-      "precision_status": "not checked yet",
+      "precision_status": "not sampled",
       "recall": {
         "found": 11,
         "known": 30

@@ -9,5 +9,8 @@ plain first-in-first-out order found more relevant domains. The numbers are in
 I fixed how extra pages are scored, tuning the fix only on a separate vertical
 (`bench/results/tuning/`), then ran the reported verticals once more. Those runs are in
 `bench/results/` and in `bench/RESULTS.md`. I keep these first runs, with their own
-`RESULTS.md` written by `python -m bench.report --results-dir bench/archive/v1 --out-dir bench/archive/v1`,
-so the before and after can both be checked.
+`RESULTS.md`, `results.json` and `curves.png`, so the before and after can both be checked.
+I drew no precision sample for them, so their precision folder is empty. They are written by
+
+    uv run python -m bench.report --results-dir bench/archive/v1 --out-dir bench/archive/v1 \
+        --precision-dir bench/archive/v1/precision

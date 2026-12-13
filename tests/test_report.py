@@ -56,6 +56,7 @@ def write_bench(tmp_path):
         + "g.com,,https://g.com/,job-cp,Yes\n"
     )
     (precision_dir / "precision_devtools.csv").write_text(SAMPLE_HEADER + "y.dev,,https://y.dev/,old-job,y\n")
+    (precision_dir / "precision_venues.csv").write_text(SAMPLE_HEADER + "v.com,,https://v.com/,job-vp,\n")
 
     write_run(results, "2026-12-13", "coffee-priority",
               job=job_row(9, "9", START, "2026-12-14T11:00:00+00:00", "budget_usd"), domains=[])
@@ -410,3 +411,16 @@ def test_report_cli_leaves_the_readme_alone_for_other_folders(tmp_path, monkeypa
 
     assert readme.read_text() == README
     assert (tmp_path / "out" / "RESULTS.md").is_file()
+
+
+def test_a_run_with_no_sample_drawn_is_not_sampled(tmp_path):
+    results = tmp_path / "results"
+    write_run(results, "2026-12-14", "coffee-priority", job=job_row(1, "0", START, START, "done", job_id="job-x"),
+              domains=[])
+
+    main(["--results-dir", str(results), "--out-dir", str(tmp_path / "out"),
+          "--precision-dir", str(tmp_path / "no-samples")])
+
+    run = json.loads((tmp_path / "out" / "results.json").read_text())["runs"][0]
+    assert run["precision_status"] == "not sampled"
+    assert table_row((tmp_path / "out" / "RESULTS.md").read_text(), "Discovery", "coffee", "priority")[8] == "not sampled"

@@ -87,8 +87,9 @@ NOTES = f"""\
   settled" was dumped before that.
 - I check precision by hand on the live site, on a random sample (seed {SAMPLE_SEED}) of
   relevant domains from the priority run, and report it as checked, with n. Sites I could not
-  read are left out. "{NOT_CHECKED}" means no answers are filled in, "{NOT_SAMPLED}" means I
-  draw no sample for that mode, and "{OTHER_RUN}" means the sample belongs to an older run.
+  read are left out. "{NOT_CHECKED}" means a sample is drawn but no answers are filled in,
+  "{NOT_SAMPLED}" means I drew no sample for that run (I sample priority runs only), and
+  "{OTHER_RUN}" means the sample belongs to an older run.
 - Recall is the share of a hand-made list of known relevant domains (`known:` in
   `bench/verticals/<vertical>.yaml`) that the crawl found and judged relevant. Known domains
   that are seed domains are left out. The second recall column also leaves out every known
@@ -158,10 +159,11 @@ def _targets(vertical: str, verticals_dir: Path) -> KnownTargets:
 
 def _precision(run: Run, precision_dir: Path) -> tuple[Precision | None, str]:
     """The run's checked precision, if any, and the table cell for it."""
-    if run.mode != SAMPLED_MODE:
+    sample = precision_dir / f"precision_{run.vertical}.csv"
+    if run.mode != SAMPLED_MODE or not sample.is_file():
         return None, NOT_SAMPLED
     try:
-        checked = precision(precision_dir / f"precision_{run.vertical}.csv", run.job["id"])
+        checked = precision(sample, run.job["id"])
     except OtherRunSample:
         return None, OTHER_RUN
     if checked is None:
@@ -478,13 +480,15 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m bench.report", description=__doc__.splitlines()[0])
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR, help="folder of dated run folders")
     parser.add_argument("--out-dir", type=Path, default=BENCH_DIR, help="where RESULTS.md, results.json and curves.png go")
+    parser.add_argument("--precision-dir", type=Path, default=PRECISION_DIR,
+                        help="folder of hand-checked precision samples (precision_<vertical>.csv)")
     parser.add_argument("--readme", type=Path, help="README to put the tables in; by default README.md,"
                         " but only when --results-dir and --out-dir are left at their defaults")
     args = parser.parse_args(argv)
     readme = args.readme
     if readme is None and (args.results_dir, args.out_dir) == (RESULTS_DIR, BENCH_DIR):
         readme = README_PATH
-    write_report(results_dir=args.results_dir, out_dir=args.out_dir, readme=readme)
+    write_report(results_dir=args.results_dir, precision_dir=args.precision_dir, out_dir=args.out_dir, readme=readme)
 
 
 if __name__ == "__main__":

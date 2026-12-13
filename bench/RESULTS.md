@@ -55,8 +55,9 @@ I tuned the rule for extra pages of known domains on a separate vertical (tuning
   settled" was dumped before that.
 - I check precision by hand on the live site, on a random sample (seed 42) of
   relevant domains from the priority run, and report it as checked, with n. Sites I could not
-  read are left out. "not checked yet" means no answers are filled in, "not sampled" means I
-  draw no sample for that mode, and "sample from another run" means the sample belongs to an older run.
+  read are left out. "not checked yet" means a sample is drawn but no answers are filled in,
+  "not sampled" means I drew no sample for that run (I sample priority runs only), and
+  "sample from another run" means the sample belongs to an older run.
 - Recall is the share of a hand-made list of known relevant domains (`known:` in
   `bench/verticals/<vertical>.yaml`) that the crawl found and judged relevant. Known domains
   that are seed domains are left out. The second recall column also leaves out every known
