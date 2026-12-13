@@ -2,8 +2,9 @@
 
 `v1/` holds my first benchmark runs, made with the code at commit 928defc. They showed a
 flaw: in priority order the crawler spent most of its pages on extra pages of sites it had
-already judged relevant (1,428 of 2,000 pages on devtools), so plain first-in-first-out order
-found more relevant domains (516 against 307 at 2,000 pages).
+already judged relevant, so on devtools, the one vertical where the page budget ran out,
+plain first-in-first-out order found more relevant domains. The numbers are in
+`v1/RESULTS.md`, and the page kinds per run are in each run's `frontier.jsonl`.
 
 I fixed how extra pages are scored, tuning the fix only on a separate vertical
 (`bench/results/tuning/`), then ran the reported verticals once more. Those runs are in
