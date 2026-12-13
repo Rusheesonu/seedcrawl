@@ -24,6 +24,8 @@ from seedcrawl.pages import BENCH_DIR, JOB_ID, RESULTS_FILE, STATIC_DIR, ClientC
 
 MARKER = ".nojekyll"
 API_BASE = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
+# The README link may carry a #fragment of the same safe characters.
+README_URL = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?(#[A-Za-z0-9._~-]*)?")
 CHARSET_META = '<meta charset="utf-8">'
 
 # Only ever redirects within this origin: leading slashes are collapsed so a
@@ -61,7 +63,7 @@ def api_base(value: str) -> str:
 
 
 def readme_url(value: str) -> str:
-    if not value.startswith("https://") or not API_BASE.fullmatch(value):
+    if not README_URL.fullmatch(value):
         raise argparse.ArgumentTypeError(f"not an https URL: {value!r}")
     return value
 

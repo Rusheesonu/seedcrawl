@@ -67,6 +67,18 @@ def test_build_can_link_the_readme(tmp_path):
     assert f'window.SEEDCRAWL_README = "{readme}";' in (out / "config.js").read_text()
 
 
+def test_build_accepts_a_readme_anchor(tmp_path):
+    out = tmp_path / "site"
+    readme = "https://github.com/someone/seedcrawl#readme"
+    build_pages.main(["--api", "https://api.example.org", "--readme", readme, "--out", str(out)])
+    assert f'window.SEEDCRAWL_README = "{readme}";' in (out / "config.js").read_text()
+
+
+def test_build_refuses_a_readme_that_could_break_out_of_the_string(tmp_path):
+    with pytest.raises(SystemExit):
+        build_pages.main(["--api", "https://api.example.org", "--readme", 'https://x.org/#"+alert(1)+"', "--out", str(tmp_path / "s")])
+
+
 def test_build_replaces_an_old_site(tmp_path):
     out = tmp_path / "site"
     out.mkdir()
