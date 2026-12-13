@@ -31,7 +31,7 @@ from bench.sample import SAMPLE_SEED
 from bench.seed_links import load_seed_links
 
 TUNING_NOTE = (
-    "The rule for extra pages of known domains was tuned on a separate vertical (tuning_scisoftware), "
+    "I tuned the rule for extra pages of known domains on a separate vertical (tuning_scisoftware), "
     "never on the verticals reported here; its runs and log are in bench/results/tuning/."
 )
 

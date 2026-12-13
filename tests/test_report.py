@@ -282,7 +282,7 @@ def test_a_chaos_run_at_other_settings_does_not_flag_the_comparison(tmp_path):
 
 
 TUNING_NOTE = (
-    "The rule for extra pages of known domains was tuned on a separate vertical (tuning_scisoftware), "
+    "I tuned the rule for extra pages of known domains on a separate vertical (tuning_scisoftware), "
     "never on the verticals reported here; its runs and log are in bench/results/tuning/."
 )
 

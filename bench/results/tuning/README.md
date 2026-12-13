@@ -91,8 +91,8 @@ behind FIFO at 250 pages (91 vs 98). Iteration 3 was not used.
 
 ## Noise
 
-One run per arm. Hops-1 domains, all linked from the same seed pages, came out
-112, 150, 112 and 112 relevant across runs, moved by fetch errors (60, 18, 59
+One run per arm. Hops-1 domains came out 112, 151, 112 and 112 relevant (in the
+baseline priority run 150 of the 151 were linked from seed pages) across runs, moved by fetch errors (60, 18, 59
 and 58 errors among hops-1 homes in the first 500 fetches of FIFO, baseline
 priority, iteration 1 and iteration 2). Gaps of a few dozen at 2,000 pages are
 within that noise: baseline priority (383) finished above iteration 2 (360).
