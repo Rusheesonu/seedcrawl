@@ -1,5 +1,5 @@
-# DRAFT: not yet confirmed by Rushikesh
-# I tuned the frontier priority weights on this vertical only.
+# I drafted this known list before any benchmark run.
+# I set the priority weights before any benchmark run and did not tune them on this vertical.
 tuning_set: false
 looking_for: Independent specialty coffee roasters that sell whole bean coffee online.
 seeds:

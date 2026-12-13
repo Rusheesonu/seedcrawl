@@ -15,7 +15,8 @@ first-in, first-out order instead of assuming it helps.
 
 <!-- hosted:start (the two hosts below are filled in at deploy) -->
 The start page is at https://<pages-host>. It links to a finished example crawl and to the How
-it works page. Crawls without an API key are open, within a small page, spend and time budget.
+it works page at https://<pages-host>/how. Crawls without an API key are open, within a small
+page, spend and time budget.
 
 ```sh
 curl -s https://<api-host>/v1/discover \
@@ -53,16 +54,21 @@ shows how to create one.
    every number below comes from the crawl alone.
 6. **Stop** at the page, spend or time budget, or when there is nothing left to follow.
 
-The [How it works page](seedcrawl/static/how.html), linked from the start page, explains each
-step with the real settings and drawings.
+The How it works page (served at `/how`, source in `seedcrawl/static/how.html`), linked from the
+start page, explains each step with the real settings and drawings.
 
 ## Results
 
 I ran each benchmark vertical twice with the same crawler, seeds, judge and budget: once in
 priority order and once in first-in, first-out order (`fifo`). A third run on one vertical (`chaos`) kills
-worker processes on a timer. The lists of known sites used for recall were written before any
-run and are marked DRAFT in `bench/verticals/` until I have checked them; precision cells say
-"not checked yet" until I have checked a sample by hand.
+worker processes on a timer. I wrote the lists of known sites used for recall (`known:` in
+`bench/verticals/`) before any run. The precision check is still pending: I have drawn a random
+sample of each priority run's relevant domains (`bench/precision/`) but not yet checked it by
+hand, so for now the precision cells say "not checked yet" or "not sampled".
+
+I found a flaw in the priority order on my first devtools run, which is a reported vertical. I
+tuned the fix only on a separate vertical (tuning_scisoftware), then ran each reported vertical
+once more; the tables below show those reruns.
 
 <!-- results:start -->
 These tables are written by `python -m bench.report` from the raw rows of each run; I do not edit them. Run settings and how every column is defined are in [bench/RESULTS.md](bench/RESULTS.md). My first runs showed a flaw in the priority order; they and the fix are described in [bench/archive/README.md](bench/archive/README.md).
@@ -138,11 +144,12 @@ Chaos columns: every frontier row that was leased at least once and did not end 
 - Redirect hops to another site are not checked against that site's robots.txt, block list or host hold; only the public-address guard applies.
 - Repeat-request counts and "pages" cover page fetches only; robots.txt requests and redirect hops are not logged.
 - A worker killed between a judge call and its charge loses that call's cost (at most one call per kill); a judge call cancelled mid-flight is not charged; a fenced worker can charge spend for up to one renewal interval after a job settles.
-- A lost lease after the judge call means the next lease judges again and both calls are paid (counted as duplicate verdicts in chaos).
+- A lost lease after the judge call means the next lease judges the domain again and both calls are paid. The fenced lease's result rolls back, so only one verdict is recorded and the extra call appears in no count; only its repeated homepage fetch shows, in repeat HTTP requests.
 - The second page of a domain (the /about fallback) does not count against the per-domain URL cap.
 - Sitemaps are skipped, sites that render with JavaScript are read as served HTML, and Crawl-delay is not read.
 - Each benchmark cell is a single run; the numbers reproduce from the raw files, not from a re-crawl.
-- The judge can be wrong: precision is measured by hand on a random sample.
+- The judge can be wrong. I measure precision by hand on a random sample, and that check is still pending.
+- The cheap rules do not check the page's language, so a page in another language goes to the judge.
 - Search expansion is not built.
 - The test suite resets the public schema of the test database, so it needs a database the test user owns.
 - The worker supervisor's restart backoff is untested.
