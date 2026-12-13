@@ -3,6 +3,7 @@ import ipaddress
 import socket
 from collections import OrderedDict
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
@@ -10,6 +11,13 @@ ALLOWED_PORTS = {"http": 80, "https": 443}
 MAX_HOST_TRANSPORTS = 256
 
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+# getaddrinfo cannot be cancelled: a lookup that hangs keeps its thread until
+# the resolver gives up, even after the caller's timeout. Lookups get their own
+# threads, so hung ones can only delay other lookups, never the database calls
+# and lease renewals on the loop's default executor.
+DNS_THREADS = 8
+_dns_threads = ThreadPoolExecutor(max_workers=DNS_THREADS, thread_name_prefix="seedcrawl-dns")
 
 
 class UnsafeHost(Exception):
@@ -70,8 +78,9 @@ def vetted_addresses(host: str) -> list[str]:
     return addresses
 
 
-def check_host(host: str) -> None:
-    vetted_addresses(host)
+async def vet(host: str) -> list[str]:
+    """`vetted_addresses` on the DNS threads."""
+    return await asyncio.get_running_loop().run_in_executor(_dns_threads, vetted_addresses, host)
 
 
 class PinnedTransport(httpx.AsyncBaseTransport):
@@ -110,7 +119,7 @@ class PinnedTransport(httpx.AsyncBaseTransport):
             raise UnsafeHost(f"scheme {url.scheme} is not allowed")
         if url.port not in (None, ALLOWED_PORTS[url.scheme]):
             raise UnsafeHost(f"port {url.port} is not allowed")
-        addresses = await asyncio.to_thread(vetted_addresses, url.host)
+        addresses = await vet(url.host)
         inner = await self._transport_for(url)
         last_error: httpx.ConnectError | httpx.ConnectTimeout | None = None
         for address in addresses:

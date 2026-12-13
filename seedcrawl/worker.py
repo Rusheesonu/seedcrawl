@@ -129,8 +129,9 @@ def io_slots(concurrency: int) -> int:
 
 
 def use_io_threads(concurrency: int) -> None:
-    """Give this process's database and DNS calls their own thread pool, sized
-    so a lease renewal never queues behind other work until its lease expires.
+    """Give this process's database calls their own thread pool, sized so a
+    lease renewal never queues behind other work until its lease expires. DNS
+    lookups run on separate threads (seedcrawl/netguard.py).
     """
     executor = ThreadPoolExecutor(max_workers=io_slots(concurrency), thread_name_prefix="seedcrawl-io")
     asyncio.get_running_loop().set_default_executor(executor)

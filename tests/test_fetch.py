@@ -1,4 +1,6 @@
 import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
@@ -178,18 +180,18 @@ async def test_declared_charset_is_used(resolve):
 def test_unsafe_addresses_rejected(monkeypatch, address):
     monkeypatch.setattr(netguard, "_resolve", lambda host: [address])
     with pytest.raises(UnsafeHost):
-        netguard.check_host("anything.example")
+        netguard.vetted_addresses("anything.example")
 
 
 def test_one_unsafe_address_among_many_rejects(monkeypatch):
     monkeypatch.setattr(netguard, "_resolve", lambda host: [PUBLIC_IP, "10.0.0.5"])
     with pytest.raises(UnsafeHost):
-        netguard.check_host("mixed.example")
+        netguard.vetted_addresses("mixed.example")
 
 
 def test_public_addresses_pass(monkeypatch):
     monkeypatch.setattr(netguard, "_resolve", lambda host: [PUBLIC_IP, "2606:2800:220:1::1"])
-    assert netguard.check_host("example.com") is None
+    assert netguard.vetted_addresses("example.com") == [PUBLIC_IP, "2606:2800:220:1::1"]
 
 
 async def test_hostnames_sharing_an_ip_do_not_share_connections(resolve):
@@ -259,3 +261,22 @@ async def test_redirect_keeps_exact_query_string(resolve):
     result = await make_fetcher(handler).fetch("http://example.com/")
     assert seen[-1] == "utm_source=a&z=1&a=2"
     assert result.final_url == "http://example.com/go?a=2&z=1"
+
+
+async def test_hung_dns_lookups_cannot_take_the_default_threads(monkeypatch):
+    """A lookup that hangs holds a DNS thread, never one the database calls need."""
+    release = threading.Event()
+
+    def hang(host):
+        release.wait(5)
+        return [PUBLIC_IP]
+
+    monkeypatch.setattr(netguard, "_resolve", hang)
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    lookups = [asyncio.create_task(netguard.vet(f"host{i}.example")) for i in range(3)]
+    try:
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: "db call"), 1) == "db call"
+    finally:
+        release.set()
+    assert await asyncio.gather(*lookups) == [[PUBLIC_IP]] * 3

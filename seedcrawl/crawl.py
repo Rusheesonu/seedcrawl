@@ -41,7 +41,7 @@ from seedcrawl.fetch import FetchResult, Fetcher
 from seedcrawl.frontier import Lease
 from seedcrawl.judge import MIN_READABLE_CHARS, Verdict, judge, rule_verdict
 from seedcrawl.llm import ToolCaller
-from seedcrawl.netguard import DnsFailure, UnsafeHost, check_host
+from seedcrawl.netguard import DnsFailure, UnsafeHost, vet
 from seedcrawl.priority import expand_priority, priority, text_match
 
 logger = logging.getLogger(__name__)
@@ -216,7 +216,7 @@ class Crawler:
         """
         host = urlsplit(lease.url).hostname
         try:
-            await asyncio.wait_for(asyncio.to_thread(check_host, host), DNS_TIMEOUT_SECONDS)
+            await asyncio.wait_for(vet(host), DNS_TIMEOUT_SECONDS)
         except UnsafeHost:
             return Verdict("blocked", 1.0, False, "unsafe_host", 0.0)
         except DnsFailure:
