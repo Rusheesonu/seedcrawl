@@ -1,0 +1,161 @@
+/*
+How it works: the same tokens, type and planes as the watch page (app.css).
+The pipeline drawing is the large picture; the yellow accent marks one thing on
+the page, the relevant verdict in that drawing. Section headings state the point.
+*/
+
+.how main { padding: 40px 0 24px; }
+
+.how h2 {
+  font-size: var(--size-figure);
+  line-height: 1.25;
+  max-width: 34ch;
+  margin-bottom: 16px;
+}
+.how h3 { font-size: var(--size-body); font-weight: 500; margin: 0 0 8px; }
+
+.how code {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+.hero { padding-bottom: 40px; }
+.hero .lede { margin-bottom: 16px; }
+.hero-links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0 0 28px; font-weight: 500; }
+
+.part { border-top: 1px solid var(--ink); padding: 24px 0 40px; }
+.part-lede { margin: -4px 0 20px; max-width: 72ch; color: var(--ink-soft); }
+
+.cols {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 24px 48px;
+  align-items: start;
+}
+.cols-even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cols-single { grid-template-columns: minmax(0, 1fr); }
+.timeline { margin-top: 8px; }
+
+.prose { max-width: 72ch; }
+.prose p { margin: 0 0 14px; }
+
+.steps { margin: 0 0 14px; padding-left: 22px; display: grid; gap: 10px; }
+.steps strong, .fields dt { font-weight: 500; }
+
+.fields { margin: 0 0 14px; display: grid; gap: 12px; }
+.fields > div { display: grid; gap: 2px; }
+.fields dd { margin: 0; color: var(--ink-soft); }
+
+.aside { background: var(--plane); padding: 16px; }
+.aside .fields dt code { font-size: var(--size-small); }
+.aside-note { margin: 0; font-size: var(--size-small); color: var(--ink-soft); }
+
+.formula {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  margin: 0 0 18px;
+  padding: 14px 16px;
+  background: var(--plane);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.formula .op { color: var(--ink-soft); }
+.formula .term { white-space: nowrap; }
+
+/* Live example verdicts */
+
+.examples { margin-top: 24px; }
+.examples-note { margin: 0; color: var(--ink-soft); }
+.verdicts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.verdict { margin: 0; padding: 14px 16px; border: 1px solid var(--rule); min-width: 0; }
+.verdict-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.verdict-domain { font-weight: 500; overflow-wrap: anywhere; }
+.verdict-status { font-size: var(--size-small); color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.verdict-reason { margin: 6px 0 4px; }
+.verdict-from { margin: 0; font-size: var(--size-small); color: var(--ink-soft); overflow-wrap: anywhere; }
+
+/* Drawings: SVG at the real pixel size of their box, redrawn on resize. */
+
+.drawing { margin: 0; }
+.drawing figcaption { margin-top: 8px; font-size: var(--size-small); color: var(--ink-soft); }
+.drawing-wrap { position: relative; }
+.drawing-wrap svg { display: block; overflow: visible; }
+.pipeline .drawing-wrap { background: var(--plane); }
+
+.d-route { fill: none; stroke: var(--ink); stroke-width: 3; stroke-linejoin: round; stroke-linecap: round; }
+.d-thin { fill: none; stroke: var(--ink-soft); stroke-width: 1.25; stroke-dasharray: 4 4; }
+.d-halo { fill: none; stroke: var(--plane); stroke-width: 9; }
+.d-arrow { fill: var(--ink); }
+.d-arrow-thin { fill: var(--ink-soft); }
+.d-box { fill: var(--ground); stroke: var(--ink); stroke-width: 1.5; }
+.d-box-soft { fill: var(--ground); stroke: var(--ink-soft); stroke-width: 1; }
+.d-cell { stroke: var(--rule); stroke-width: 1; }
+.d-bar { fill: var(--ink); }
+.d-bar-soft { fill: var(--relevant-low); }
+.d-seed { fill: var(--ink); }
+.d-relevant { fill: var(--accent); stroke: var(--accent-ink); stroke-width: 1.5; }
+.d-other { fill: none; stroke: var(--hollow); stroke-width: 1.5; }
+.d-axis { stroke: var(--ink); stroke-width: 1; }
+.d-grid { stroke: var(--rule); stroke-width: 1; }
+.d-lane { stroke: var(--rule); stroke-width: 1; }
+.d-lease { fill: var(--ink); }
+.d-lease-dead { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 3 3; }
+.d-refused { fill: none; stroke: var(--danger); stroke-width: 2; }
+.d-ok { fill: var(--ink); }
+.d-neg { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+
+.d-text, .d-name, .d-small {
+  fill: var(--ink);
+  paint-order: stroke;
+  stroke: var(--plane);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.d-name { font: 500 var(--size-body) var(--font); }
+.d-text { font: 400 var(--size-small) var(--font); }
+.d-small { font: 400 var(--size-small) var(--font); fill: var(--ink-soft); }
+.d-on-ground { stroke: var(--ground); }
+.d-danger { fill: var(--danger); }
+
+/* Benchmark results */
+
+.results-state { margin: 0; padding: 14px 16px; background: var(--plane); max-width: 72ch; }
+.bench { display: grid; gap: 32px; }
+.bench-lead { margin: 0; max-width: 72ch; }
+.bench-verticals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 32px 48px; align-items: start; }
+.bench-chaos { max-width: 760px; }
+.bench-warning { margin: 8px 0 0; padding: 8px 12px; background: var(--plane); font-size: var(--size-small); }
+.bench-vertical h3 { margin-bottom: 6px; }
+.bench-meta { margin: 0 0 8px; font-size: var(--size-small); color: var(--ink-soft); }
+.bench-scroll { overflow-x: auto; }
+.bench-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.bench-table th, .bench-table td { padding: 8px 12px 8px 0; text-align: left; border-top: 1px solid var(--rule); vertical-align: top; }
+.bench-table thead th { border-top: 0; font-size: var(--size-small); font-weight: 500; color: var(--ink-soft); }
+.bench-table tbody th { font-weight: 400; color: var(--ink-soft); width: 40%; }
+.bench-table td { font-weight: 500; }
+.bench-table .num { text-align: right; padding-right: 0; padding-left: 12px; }
+.bench-curves { margin: 0; }
+.bench-curve-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
+.bench-curve { background: var(--plane); padding: 12px 8px 8px; min-width: 0; }
+.bench-curve h4 { margin: 0 0 4px 8px; font-size: var(--size-body); font-weight: 500; }
+.bench-curves figcaption { margin-top: 8px; font-size: var(--size-small); color: var(--ink-soft); }
+.bench-note { margin: 8px 0 0; font-size: var(--size-small); color: var(--ink-soft); }
+.d-curve { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; }
+.d-curve-fifo { fill: none; stroke: var(--hollow); stroke-width: 2; stroke-dasharray: 6 4; stroke-linejoin: round; }
+
+/* Limits */
+
+.limits { margin: 0; padding-left: 20px; display: grid; gap: 8px; max-width: 72ch; }
+
+@media (max-width: 900px) {
+  .cols, .cols-even { grid-template-columns: minmax(0, 1fr); }
+  .verdicts { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 600px) {
+  .how main { padding-top: 28px; }
+  .bench-table tbody th { width: 45%; }
+}

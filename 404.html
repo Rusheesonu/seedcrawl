@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Hj9qzUILTiHJFo/fFXZAdMCK/mIIoHYxXJK/hRSBei4='; base-uri 'none'">
+<title>Not found · seedcrawl</title>
+<script>
+(function () {
+  var match = window.location.pathname.match(new RegExp("^(.*)/jobs/([A-Za-z0-9_-]+)/?$"));
+  if (!match) return;
+  var prefix = match[1].replace(new RegExp("^/+"), "");
+  var target = new URL("/" + prefix + (prefix ? "/" : "") + "?job=" + match[2], window.location.origin);
+  if (target.origin === window.location.origin) window.location.replace(target.href);
+})();
+</script>
+</head>
+<body style="font: 16px/1.5 system-ui, sans-serif; margin: 2rem">
+<p>This page does not exist.</p>
+</body>
+</html>

@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src https://app-production-a708ba5e.up.railway.app; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>seedcrawl</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="app.css">
+<script src="config.js"></script>
+<script src="vendor/d3-dispatch.min.js" defer></script>
+<script src="vendor/d3-quadtree.min.js" defer></script>
+<script src="vendor/d3-timer.min.js" defer></script>
+<script src="vendor/d3-force.min.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <a class="brand" data-link="start" href=".">seedcrawl</a>
+    <span class="topbar-links">
+      <a class="topbar-link" data-link="start" href="." id="new-crawl" hidden>Start a new crawl</a>
+      <a class="topbar-link" data-link="how" href="how">How it works</a>
+    </span>
+  </header>
+
+  <noscript><p class="notice">This page needs JavaScript to talk to the seedcrawl API.</p></noscript>
+
+  <main id="start-view" hidden>
+    <h1 class="title">Start a crawl</h1>
+    <p class="lede">Give me a few starting sites and tell me what you are looking for. I follow links outward,
+      read a few pages from each new site, and judge whether it fits.</p>
+    <p class="lede-link" id="example-job" hidden><a id="example-job-link" href=".">See a finished crawl</a></p>
+
+    <form id="start-form" class="form" novalidate>
+      <div class="example-note" id="example-note">
+        <p>I filled the form with an example crawl. Replace it with your own, or run it as it is.</p>
+        <button type="button" class="button-quiet" id="clear-example">Clear the example</button>
+      </div>
+
+      <div class="field">
+        <label for="seeds">Starting sites</label>
+        <p class="hint">One URL per line, 1 to 20 sites, http or https.</p>
+        <textarea id="seeds" name="seeds" rows="4" spellcheck="false" autocomplete="off"></textarea>
+        <p class="field-error" data-error-for="seeds" hidden></p>
+      </div>
+
+      <div class="field">
+        <label for="looking-for">What you are looking for</label>
+        <p class="hint">A short description of the sites you want, 3 to 300 characters.</p>
+        <input id="looking-for" name="looking_for" type="text" autocomplete="off" maxlength="300">
+        <p class="field-error" data-error-for="looking_for" hidden></p>
+      </div>
+
+      <p class="open-note" id="open-note" hidden></p>
+
+      <fieldset class="budget">
+        <legend>Budget</legend>
+        <p class="hint">The crawl stops at whichever limit it reaches first.</p>
+        <div class="budget-row">
+          <div class="field">
+            <label for="budget-pages">Pages</label>
+            <input id="budget-pages" name="pages" type="number" inputmode="numeric" min="1" max="5000" step="1">
+            <p class="hint" id="pages-hint">1 to 5,000</p>
+            <p class="field-error" data-error-for="budget.pages" hidden></p>
+          </div>
+          <div class="field">
+            <label for="budget-usd">Model spend in US dollars</label>
+            <input id="budget-usd" name="usd" type="number" inputmode="decimal" min="0.01" max="3" step="0.01">
+            <p class="hint" id="usd-hint">Up to $3.00</p>
+            <p class="field-error" data-error-for="budget.usd" hidden></p>
+          </div>
+          <div class="field">
+            <label for="budget-minutes">Minutes</label>
+            <input id="budget-minutes" name="minutes" type="number" inputmode="numeric" min="1" max="30" step="1">
+            <p class="hint" id="minutes-hint">1 to 30</p>
+            <p class="field-error" data-error-for="budget.minutes" hidden></p>
+          </div>
+        </div>
+      </fieldset>
+
+      <div class="field" id="key-field">
+        <label for="api-key">API key</label>
+        <p class="hint" id="key-note">Your key stays in this browser tab and is only sent to the seedcrawl API.</p>
+        <input id="api-key" name="api_key" type="password" autocomplete="off" spellcheck="false">
+        <p class="field-error" data-error-for="key" hidden></p>
+        <p class="hint key-source">Keys are given out by the person running this site.</p>
+      </div>
+
+      <div class="form-actions">
+        <button type="submit" class="button" id="submit">Start the crawl</button>
+        <p class="form-result" id="form-result" role="status" hidden></p>
+      </div>
+    </form>
+  </main>
+
+  <main id="watch-view" hidden>
+    <section class="job-head">
+      <p class="status" id="status"><span class="status-dot" aria-hidden="true"></span><span id="status-text">Loading the job</span></p>
+      <h1 class="title" id="looking-for-title"></h1>
+      <p class="seeds" id="seeds-line"></p>
+      <dl class="figures">
+        <div class="figure"><dt>Pages fetched</dt><dd><span class="figure-value" id="fig-pages">0</span><span class="figure-unit" id="fig-pages-unit"></span></dd></div>
+        <div class="figure"><dt>New relevant domains</dt><dd><span class="figure-value" id="fig-relevant">0</span><span class="figure-unit" id="fig-relevant-unit"></span></dd></div>
+        <div class="figure"><dt>Model spend</dt><dd><span class="figure-value" id="fig-spent">$0</span><span class="figure-unit" id="fig-spent-unit"></span></dd></div>
+        <div class="figure"><dt id="fig-time-label">Time</dt><dd><span class="figure-value" id="fig-time">0</span><span class="figure-unit" id="fig-time-unit"></span></dd></div>
+      </dl>
+      <p class="tally" id="tally"></p>
+    </section>
+
+    <p class="notice" id="notice" role="status" hidden></p>
+
+    <div class="board" id="board">
+      <figure class="panel graph-panel">
+        <figcaption class="panel-head">
+          <h2>Domain map</h2>
+          <ul class="legend" aria-label="Legend">
+            <li><span class="key key-seed" aria-hidden="true"></span>Starting site</li>
+            <li><span class="key key-relevant" aria-hidden="true"></span>Relevant, darker is surer, larger has more relevant inlinks</li>
+            <li><span class="key key-other" aria-hidden="true"></span>Not relevant</li>
+            <li id="legend-newest" hidden><span class="key key-newest" aria-hidden="true"></span>Newest find</li>
+          </ul>
+        </figcaption>
+        <div class="graph-wrap" id="graph-wrap">
+          <canvas id="graph" role="img" aria-label="Map of the domains found, linked to the site they were found from"></canvas>
+          <p class="graph-empty" id="graph-empty" hidden></p>
+          <p class="tooltip" id="tooltip" hidden></p>
+        </div>
+        <p class="panel-foot" id="graph-foot"></p>
+      </figure>
+
+      <div class="side">
+        <figure class="panel curve-panel">
+          <figcaption class="panel-head"><h2>Discovery curve</h2><p class="panel-sub">Relevant domains found as pages are fetched</p></figcaption>
+          <div class="curve-wrap" id="curve-wrap"></div>
+        </figure>
+
+        <section class="panel table-panel" aria-labelledby="table-title">
+          <div class="panel-head"><h2 id="table-title">Relevant domains</h2><p class="panel-sub" id="table-sub"></p></div>
+          <div class="table-scroll">
+            <table class="domains">
+              <thead><tr><th scope="col">Domain</th><th scope="col" class="num">Score</th><th scope="col">Why it fits</th><th scope="col" class="col-from">Found from</th></tr></thead>
+              <tbody id="domains-body"></tbody>
+            </table>
+            <p class="table-empty" id="table-empty" hidden></p>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <p>
+      <span>seedcrawl is a discovery crawler I built.</span>
+      <a id="readme-link" href="#" hidden>README</a>
+      <a data-link="how" href="how">How it works</a>
+      <a id="about-link" href="about">How it crawls and how to block it</a>
+      <label class="theme-pick">Theme
+        <select id="theme">
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+    </p>
+  </footer>
+</div>
+</body>
+</html>
