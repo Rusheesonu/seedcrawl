@@ -4,8 +4,8 @@ One service runs the API and the workers in a single container
 (`python -m seedcrawl.serve`), next to Railway's managed Postgres. The
 defaults are 2 worker processes with 4 lease loops each, which fits the 1 GB
 limit on the trial plan. Override with the `WORKERS` and `CONCURRENCY`
-variables. Hosts that prefer separate processes can use the `Procfile`
-(`web` and `worker`) instead.
+variables. The start page and the How it works page can also be published as
+a static site on GitHub Pages that calls the API cross-origin (step 8).
 
 ## Steps
 
@@ -29,28 +29,51 @@ variables. Hosts that prefer separate processes can use the `Procfile`
    railway service
    ```
 
-4. Set the variables on the app service. Values are placeholders; set the
-   real ones yourself.
+4. Set the variables on the app service. Values in angle brackets are
+   placeholders; the others are the values I suggest.
 
    ```
    railway variables \
      --set 'DATABASE_URL=${{Postgres.DATABASE_URL}}' \
      --set 'RAILWAY_DEPLOYMENT_DRAINING_SECONDS=45' \
-     --set 'DAILY_USD_CAP=<usd per day>' \
      --set 'PUBLIC_BASE_URL=https://<your-app>.up.railway.app' \
-     --set 'WATCH_BASE_URL=<where the watch page is hosted, optional>' \
-     --set 'CORS_ORIGINS=<comma separated origins that call the API>'
+     --set 'README_URL=https://github.com/<you>/seedcrawl#readme' \
+     --set 'CORS_ORIGINS=https://<you>.github.io' \
+     --set 'WATCH_BASE_URL=https://<you>.github.io/seedcrawl' \
+     --set 'DAILY_USD_CAP=5.00' \
+     --set 'OPEN_ACCESS=true' \
+     --set 'TRUST_PROXY_HEADERS=true' \
+     --set 'OPEN_MAX_RUNNING_JOBS=2' \
+     --set 'OPEN_MAX_PAGES=300' \
+     --set 'OPEN_MAX_USD=0.25' \
+     --set 'OPEN_MAX_MINUTES=10' \
+     --set 'OPEN_DAILY_USD_CAP=2.00'
    ```
+
+   - `PUBLIC_BASE_URL` is the app's public domain. Generate it first
+     (`railway domain`). The crawler's user agent links its /about page.
+   - `README_URL` is where /about, the start page and the user agent send
+     people who want to report a problem.
+   - `CORS_ORIGINS` is the origin of the GitHub Pages site (scheme and host,
+     no path), so its pages can call the API.
+   - `WATCH_BASE_URL` is where the API's `watch_url` points: the Pages site,
+     path included. Leave it out to serve the watch page from the API.
+   - `DAILY_USD_CAP` caps model spend across all crawls each UTC day.
+   - `OPEN_ACCESS` lets anyone start a crawl without a key, one per client
+     address, within the `OPEN_MAX_*` budget, and `OPEN_DAILY_USD_CAP` for all
+     keyless crawls each day.
+   - `TRUST_PROXY_HEADERS` takes the client address from `X-Real-IP`, which
+     Railway's edge sets. Step 9 checks that the edge overwrites a value the
+     client sends, and says what to do if it does not.
+   - `EXAMPLE_JOB` is set later, in step 8, once a finished crawl exists.
 
    Set `ANTHROPIC_API_KEY` in the dashboard (the service's Variables tab), so
    it stays out of your shell history. The container exits with status 2 and a
    clear message in the logs if it or `DATABASE_URL` is missing, so a missing
    variable shows up as a failed deploy.
 
-   Generate the public domain first (`railway domain`) so you know
-   `PUBLIC_BASE_URL`. The user agent the crawler sends is built from it.
-
-5. Deploy from the local checkout.
+5. Deploy. `railway up` uploads the directory it runs in, so run it from a
+   clean clone of the repository.
 
    ```
    railway up
@@ -79,6 +102,67 @@ variables. Hosts that prefer separate processes can use the `Procfile`
    ```
 
    It returns `{"ok":true}` with status 200 when the API can reach Postgres.
+
+8. Publish the start page on GitHub Pages. Start one crawl to show as the
+   example, wait until it finishes, and set its id on the app service:
+
+   ```
+   railway variables --set 'EXAMPLE_JOB=<job id>'
+   ```
+
+   Then build the static site. `--open` shows the keyless limits on the start
+   page and reads them from the `OPEN_MAX_*` variables in your shell, so
+   export the same values as on the app service if you changed any defaults.
+   The output directory is ignored by git.
+
+   ```
+   uv run python scripts/build_pages.py \
+     --api https://<your-app>.up.railway.app \
+     --open \
+     --example-job <job id> \
+     --readme https://github.com/<you>/seedcrawl#readme \
+     --out site
+   ```
+
+   Publish `site/` as the `gh-pages` branch of the GitHub repository:
+
+   ```
+   cd site
+   git init -b gh-pages
+   git add -A
+   git commit -m "Pages build"
+   git push --force https://github.com/<you>/seedcrawl.git gh-pages
+   ```
+
+   In the repository's Settings, Pages, choose "Deploy from a branch",
+   `gh-pages`, folder `/ (root)`. The site is then at
+   `https://<you>.github.io/seedcrawl/`; its origin, `https://<you>.github.io`,
+   is the `CORS_ORIGINS` value from step 4. Rebuild and push again whenever
+   the API URL, the example job or the static files change.
+
+9. Check that clients cannot pick their own address. With
+   `TRUST_PROXY_HEADERS=true`, the per-address limit on keyless crawls is only
+   as good as Railway's edge overwriting the `X-Real-IP` header a client
+   sends. From one machine, while no other keyless crawl is running, start two
+   small keyless crawls right after each other with different forged values:
+
+   ```
+   for ip in 9.9.9.9 8.8.8.8; do
+     curl -s -w ' %{http_code}\n' https://<your-app>.up.railway.app/v1/discover \
+       -H 'Content-Type: application/json' -H "X-Real-IP: $ip" \
+       -d '{"seeds": ["https://www.python.org/"], "looking_for": "Python web frameworks",
+            "budget": {"pages": 5, "usd": 0.01, "minutes": 1}}'
+   done
+   ```
+
+   The first answers 201. If the edge overwrites the header, both requests
+   come from your real address and the second answers 429 with "You already
+   have an open crawl running". If the second answers 201, the edge passed
+   your forged value through: set `TRUST_PROXY_HEADERS=false`. The app then
+   keys clients by the address that connects to it, which is Railway's proxy,
+   so keyless crawls share the proxy's addresses and the per-address limit
+   applies to them together rather than to each person. Run the check again
+   after changing it.
 
 ## Restarts and deploys
 

@@ -1,15 +1,7 @@
-.env
-.env.*
-!.env.example
-.venv/
-.git/
-.gitignore
-.superpowers/
-.claude/
-.pytest_cache/
+# Only what the image needs goes into the build context; the Dockerfile copies the same list.
+*
+!pyproject.toml
+!uv.lock
+!seedcrawl/
+!bench/results.json
 **/__pycache__/
-**/*.egg-info/
-dist/
-docs/
-bench/results/
-tests/

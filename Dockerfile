@@ -5,8 +5,8 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY seedcrawl ./seedcrawl
-# The explainer page serves bench/results.json; .dockerignore keeps the raw runs out.
-COPY bench ./bench
+# The explainer page serves the benchmark numbers; the raw runs stay out of the image.
+COPY bench/results.json ./bench/results.json
 RUN uv sync --frozen --no-dev
 
 FROM python:3.12-slim
