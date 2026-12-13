@@ -3,7 +3,7 @@ import json
 import pytest
 
 from bench.metrics import precision
-from bench.report import write_report
+from bench.report import main, write_report
 from bench.runs import latest_runs
 from tests.bench_helpers import domain, job_row, write_run
 
@@ -317,3 +317,96 @@ def test_runs_under_the_tuning_folder_are_never_reported(tmp_path):
     write_run(results, "tuning", "tuning_scisoftware-priority", job=job_row(3, "0", START, START, "done"), domains=[])
 
     assert latest_runs(results) == {("coffee", "fifo"): reported}
+
+
+README = "# seedcrawl\n\nIntro.\n\n<!-- results:start -->\nstale\n<!-- results:end -->\n\n## After\n"
+
+
+def test_readme_gets_the_tables_between_the_markers_only(tmp_path):
+    readme = tmp_path / "README.md"
+    readme.write_text(README)
+    (tmp_path / "out" / "archive").mkdir(parents=True)
+    (tmp_path / "out" / "archive" / "README.md").write_text("# Earlier runs\n")
+    results = tmp_path / "results"
+    write_run(results, "2026-12-14", "coffee-chaos",
+              job=job_row(5, "0", START, START, "budget_pages"), domains=[], meta={"kills": 2})
+
+    write_report(results, tmp_path / "verticals", tmp_path / "precision", tmp_path / "out", readme=readme)
+
+    text = readme.read_text()
+    assert text.startswith("# seedcrawl\n\nIntro.\n\n<!-- results:start -->\n")
+    assert text.endswith("<!-- results:end -->\n\n## After\n")
+    assert "stale" not in text
+    assert table_row(text.replace("### ", "## "), "Chaos", "coffee")[:2] == ["coffee", "2"]
+    assert "Chaos columns: every frontier row that was leased at least once" in text
+    assert "[out/RESULTS.md](out/RESULTS.md)" in text
+    assert "[out/archive/README.md](out/archive/README.md)" in text
+    assert "![Relevant domains found against pages fetched](out/curves.png)" in text
+    assert chr(0x2014) not in text
+
+
+def test_readme_section_matches_the_report_and_is_stable(tmp_path):
+    readme = tmp_path / "README.md"
+    readme.write_text(README)
+    out = write_bench(tmp_path)
+    results, verticals, precision_dir = tmp_path / "results", tmp_path / "verticals", tmp_path / "precision"
+
+    write_report(results, verticals, precision_dir, out, readme=readme)
+    first = readme.read_text()
+    write_report(results, verticals, precision_dir, out, readme=readme)
+
+    assert readme.read_text() == first
+    report = (out / "RESULTS.md").read_text()
+    for cells in (("coffee (tuning set)", "priority"), ("devtools", "priority")):
+        assert table_row(first.replace("### ", "## "), "Discovery", *cells) == table_row(report, "Discovery", *cells)
+    assert "- coffee: 2 of 5 known domains" in first
+    assert "Warning: the coffee priority and fifo runs differ" in first
+    assert "I tuned the priority weights on coffee only" in first
+    assert "archive/README.md" not in first
+
+
+def test_readme_without_markers_is_refused(tmp_path):
+    readme = tmp_path / "README.md"
+    readme.write_text("# seedcrawl\n")
+
+    with pytest.raises(ValueError, match="results:start"):
+        write_report(tmp_path / "results", tmp_path / "verticals", tmp_path / "precision", tmp_path / "out",
+                     readme=readme)
+
+
+def test_when_both_orders_empty_the_frontier_the_readme_compares_how_early(tmp_path):
+    readme = tmp_path / "README.md"
+    readme.write_text(README)
+    results = tmp_path / "results"
+    for mode, pages, curve, found in (
+        ("priority", 210, [{"pages": 50, "relevant": 2}, {"pages": 100, "relevant": 3}], 4),
+        ("fifo", 230, [{"pages": 50, "relevant": 1}, {"pages": 100, "relevant": 1}], 5),
+    ):
+        domains = [domain(f"{mode}{i}.com", "relevant", 1) for i in range(found)]
+        write_run(results, "2026-12-14", f"coffee-{mode}", curve=curve, domains=domains,
+                  job=job_row(pages, "0", START, START, "frontier_empty"))
+    write_run(results, "2026-12-14", "devtools-priority", domains=[],
+              job=job_row(9, "0", START, START, "frontier_empty"))
+
+    write_report(results, tmp_path / "verticals", tmp_path / "precision", tmp_path / "out", readme=readme)
+
+    text = readme.read_text()
+    assert (
+        "- coffee: both orders ran out of links to follow before the page budget, so both end near the same"
+        " total (priority 4 relevant in 210 pages, fifo 5 in 230). Only how early they are found differs:"
+        " by page 105, priority had 3 and fifo 1.\n"
+    ) in text
+    assert "- devtools: both orders" not in text
+
+
+def test_report_cli_leaves_the_readme_alone_for_other_folders(tmp_path, monkeypatch):
+    readme = tmp_path / "README.md"
+    readme.write_text(README)
+    monkeypatch.setattr("bench.report.README_PATH", readme)
+    write_run(tmp_path / "results", "2026-12-14", "coffee-fifo",
+              job=job_row(1, "0", START, START, "done"), domains=[])
+
+    main(["--results-dir", str(tmp_path / "results"), "--out-dir", str(tmp_path / "out")])
+
+    assert readme.read_text() == README
+    assert (tmp_path / "out" / "RESULTS.md").is_file()
