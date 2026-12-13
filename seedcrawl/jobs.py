@@ -1,7 +1,7 @@
 """Creating crawl jobs and starting them.
 
 A job is created `queued` with its seeds already in the frontier. The janitor
-(seedcrawl/worker.py) starts it: one model call expands the description into
+(seedcrawl/janitor.py) starts it: one model call expands the description into
 search terms, then the job goes `running` and workers can lease its URLs.
 """
 

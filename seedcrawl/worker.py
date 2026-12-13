@@ -3,9 +3,9 @@
     python -m seedcrawl.worker --workers N [--concurrency C] [--chaos] [--chaos-interval S]
 
 The parent process supervises N worker processes and restarts any that die.
-Each worker process runs C lease loops and one janitor task (seedcrawl/janitor.py). Workers keep no
-state of their own: everything lives in Postgres, so any process can be
-killed at any moment. With --chaos the supervisor SIGKILLs a random worker
+Each worker process runs C lease loops and one janitor task
+(seedcrawl/janitor.py). Workers keep no state of their own: everything lives
+in Postgres, so any process can be killed at any moment. With --chaos the supervisor SIGKILLs a random worker
 process every S seconds to show that this holds.
 """
 
