@@ -140,7 +140,8 @@ def client_ip(request: Request, trust_proxy_headers: bool) -> str | None:
 
     Behind a trusted proxy that is X-Real-IP (Railway's edge sets it), or else
     the last X-Forwarded-For hop, the one the proxy appended; earlier hops are
-    whatever the client sent. An IPv6 client is keyed by its /64, which one
+    whatever the client sent. An IPv4 address mapped into IPv6 is keyed as
+    the IPv4 address. Any other IPv6 client is keyed by its /64, which one
     host can usually move around in freely.
     """
     raw = request.client.host if request.client else ""
@@ -151,6 +152,8 @@ def client_ip(request: Request, trust_proxy_headers: bool) -> str | None:
         address = ipaddress.ip_address(raw)
     except ValueError:
         return None
+    if address.version == 6 and address.ipv4_mapped:
+        address = address.ipv4_mapped
     if address.version == 6:
         return str(ipaddress.ip_network(f"{address}/64", strict=False))
     return str(address)

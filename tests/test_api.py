@@ -310,6 +310,13 @@ async def test_ipv6_clients_are_one_client_per_64(open_client_for):
     assert await post_from(proxied, {"X-Real-IP": "2001:db8:1:3::1"}) == 201
 
 
+async def test_ipv4_mapped_ipv6_clients_are_keyed_by_their_ipv4_address(open_client_for):
+    proxied = await open_client_for(trust_proxy_headers=True)
+    assert await post_from(proxied, {"X-Real-IP": "::ffff:1.2.3.4"}) == 201
+    assert await post_from(proxied, {"X-Real-IP": "1.2.3.4"}) == 429
+    assert await post_from(proxied, {"X-Real-IP": "::ffff:5.6.7.8"}) == 201
+
+
 async def test_open_job_is_refused_when_the_client_address_is_unknown(open_client_for, conn):
     proxied = await open_client_for(trust_proxy_headers=True)
     response = await proxied.post("/v1/discover", json=OPEN_BODY, headers={"X-Real-IP": "not an address"})
