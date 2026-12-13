@@ -1,0 +1,11 @@
+2026-12-13 04:17:38,808 54080 __main__ INFO started worker process 54082
+2026-12-13 04:17:38,810 54080 __main__ INFO started worker process 54083
+2026-12-13 04:17:39,983 54082 httpx2 INFO HTTP Request: POST https://api.anthropic.com/v1/messages "HTTP/1.1 503 Service Unavailable"
+2026-12-13 04:17:39,984 54082 anthropic._base_client INFO Retrying request to /v1/messages in 0.384159 seconds
+2026-12-13 04:17:40,905 54082 httpx2 INFO HTTP Request: POST https://api.anthropic.com/v1/messages "HTTP/1.1 503 Service Unavailable"
+2026-12-13 04:17:40,906 54082 anthropic._base_client INFO Retrying request to /v1/messages in 0.889361 seconds
+2026-12-13 04:17:42,338 54082 httpx2 INFO HTTP Request: POST https://api.anthropic.com/v1/messages "HTTP/1.1 503 Service Unavailable"
+2026-12-13 04:17:42,339 54082 anthropic._base_client INFO Retrying request to /v1/messages in 1.840945 seconds
+2026-12-13 04:17:44,796 54082 httpx2 INFO HTTP Request: POST https://api.anthropic.com/v1/messages "HTTP/1.1 503 Service Unavailable"
+2026-12-13 04:17:44,805 54082 seedcrawl.jobs WARNING term expansion failed for job 2TEvIqOG8z5Msd3bRHsyQA: ServiceUnavailableError: 503 credential validation failed (request_id: req_011ChxeRNPcz5mpfzXBLiv2z, path: /v1/messages)
+2026-12-13 04:17:47,628 54080 __main__ INFO all worker processes stopped

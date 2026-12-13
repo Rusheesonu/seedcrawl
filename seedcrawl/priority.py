@@ -104,3 +104,14 @@ def priority(
         + W_INLINK * inlink_score(inlinks_relevant)
         - W_HOPS * (hops / max_hops)
     )
+
+
+def expand_priority(peer_score: float, queued: int) -> float:
+    """Score of one more extra page of a domain that already has `queued` URLs.
+
+    Each further page of a known site is less likely to lead anywhere new, so
+    the score is divided by the page's position among its domain's URLs (the
+    home page is the first). A score the hops term pushed below zero counts
+    as zero, so dividing never raises it.
+    """
+    return max(peer_score, 0.0) / (1 + queued)

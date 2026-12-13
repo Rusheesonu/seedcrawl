@@ -883,6 +883,11 @@
       return;
     }
     const bench = el("div", "bench");
+    if (typeof data.tuning_note === "string" && data.tuning_note) {
+      $("tuning-note").textContent = data.tuning_note;
+      $("tuning-note").hidden = false;
+      bench.append(el("p", "bench-lead", data.tuning_note));
+    }
     const tuned = [...new Set(runs.filter((r) => r && r.tuning_set === true).map((r) => String(r.vertical)))];
     if (tuned.length) {
       bench.append(el("p", "bench-lead", "I tuned the priority weights on " + tuned.join(", ")

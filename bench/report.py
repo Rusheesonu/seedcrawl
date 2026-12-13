@@ -19,6 +19,7 @@ from bench.runs import (
     MODES,
     PRECISION_DIR,
     RESULTS_DIR,
+    TUNING_DIR_NAME,
     VERTICALS_DIR,
     Run,
     discovered_relevant,
@@ -28,6 +29,11 @@ from bench.runs import (
 )
 from bench.sample import SAMPLE_SEED
 from bench.seed_links import load_seed_links
+
+TUNING_NOTE = (
+    "The rule for extra pages of known domains was tuned on a separate vertical (tuning_scisoftware), "
+    "never on the verticals reported here; its runs and log are in bench/results/tuning/."
+)
 
 SAMPLED_MODE = "priority"
 NOT_CHECKED = "not checked yet"
@@ -109,13 +115,15 @@ def write_report(
         curves[run.vertical][run.mode] = curve_points(run)
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    markdown = _markdown(runs, [cells for _, cells in discovery], chaos_rows, targets)
+    tuning_note = TUNING_NOTE if (results_dir / TUNING_DIR_NAME / "README.md").is_file() else None
+    markdown = _markdown(runs, [cells for _, cells in discovery], chaos_rows, targets, tuning_note)
     (out_dir / "RESULTS.md").write_text(markdown)
     data = {
         "runs": [data for data, _ in discovery],
         "chaos": chaos_rows,
         "curves": curves,
         "settings_differ": settings_differences(runs),
+        "tuning_note": tuning_note,
         "targets": {vertical: {"known": t.known, "linked_from_seed_pages": t.linked_from_seed_pages}
                     for vertical, t in sorted(targets.items())},
     }
@@ -316,11 +324,16 @@ def _table(header: list[str], rows: list[list[str]]) -> str:
 
 
 def _markdown(
-    runs: list[Run], discovery_cells: list[list[str]], chaos_rows: list[dict], targets: dict[str, KnownTargets]
+    runs: list[Run],
+    discovery_cells: list[list[str]],
+    chaos_rows: list[dict],
+    targets: dict[str, KnownTargets],
+    tuning_note: str | None = None,
 ) -> str:
     parts = [
         "# Benchmark results\n",
         _tuning_note(runs),
+        f"{tuning_note}\n" if tuning_note else "",
         "## Discovery\n",
         _table(DISCOVERY_HEADER, discovery_cells) if discovery_cells else "No runs yet.\n",
         _seed_link_lines(targets),
